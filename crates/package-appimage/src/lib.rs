@@ -449,12 +449,57 @@ impl PackageManager for AppImageManager {
             .into_iter()
             .find(|e| e.id == id)
             .ok_or_else(|| CoreError::Other(format!("AppImage not found: {id}")))?;
-        let args = build_launch_args(fuse2_available());
+        let has_fuse2 = fuse2_available();
+        let args = build_launch_args(has_fuse2);
         let mut cmd = tokio::process::Command::new(&entry.binary_path);
-        cmd.args(args);
-        cmd.spawn()?;
+        cmd.args(&args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn()?;
+
+        if has_fuse2 {
+            // Give the AppImage runtime a brief window to fail on missing/broken FUSE mount,
+            // and automatically retry with --appimage-extract-and-run when it does.
+            match tokio::time::timeout(std::time::Duration::from_millis(600), child.wait()).await {
+                Ok(Ok(status)) if !status.success() => {
+                    use tokio::io::AsyncReadExt;
+                    let mut stderr_buf = String::new();
+                    if let Some(mut err) = child.stderr.take() {
+                        let _ = err.read_to_string(&mut stderr_buf).await;
+                    }
+                    if is_fuse_mount_error(&stderr_buf) {
+                        eprintln!(
+                            "AppImage mount failed for {} ({}); retrying with --appimage-extract-and-run",
+                            entry.binary_path.display(),
+                            stderr_buf.trim()
+                        );
+                        let mut retry = tokio::process::Command::new(&entry.binary_path);
+                        retry
+                            .arg("--appimage-extract-and-run")
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null());
+                        retry.spawn()?;
+                        return Ok(());
+                    }
+                }
+                _ => {}
+            }
+        }
         Ok(())
     }
+}
+
+/// Detects common AppImage FUSE/dlopen/fusermount failure messages on stderr.
+pub fn is_fuse_mount_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("libfuse.so.2")
+        || lower.contains("dlopen(): error loading libfuse")
+        || lower.contains("cannot mount appimage")
+        || lower.contains("fusermount")
+        || lower.contains("fuse: failed to open /dev/fuse")
+        || lower.contains("error loading libfuse")
 }
 
 /// Checks whether FUSE2 runtime support (`/dev/fuse` and `libfuse.so.2`) is present on the host.
@@ -492,5 +537,15 @@ mod tests {
     fn launch_args_fallback_without_fuse2() {
         assert!(build_launch_args(true).is_empty());
         assert_eq!(build_launch_args(false), vec!["--appimage-extract-and-run"]);
+    }
+
+    #[test]
+    fn detects_fuse_and_dlopen_mount_errors() {
+        assert!(is_fuse_mount_error(
+            "dlopen(): error loading libfuse.so.2"
+        ));
+        assert!(is_fuse_mount_error("Cannot mount AppImage, please check your FUSE setup."));
+        assert!(is_fuse_mount_error("fusermount: fuse device not found"));
+        assert!(!is_fuse_mount_error("application exited normally"));
     }
 }

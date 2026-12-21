@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 (2026-12-21)
+
+- **Cross-distro AppImage icon fix (Manjaro / Arch / Fedora / openSUSE)**: bundled `gdk-pixbuf` SVG/PNG loaders (`libpixbufloader-*.so` and transitive deps such as `librsvg`) plus a relocatable `loaders.cache.in` rewritten at launch by `AppRun`. Previously, the Ubuntu 22.04 `libgdk_pixbuf-2.0.so.0` hardcoded `/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache`, causing non-embedded SVG icons (`go-home-symbolic`, `package-x-generic-symbolic`, `software-update-available-symbolic`) to fail on non-Debian distros.
+- **OS-aware `AppRun` bootstrapper**: detects `/etc/os-release` (`RAUH_DETECTED_OS*`), prepends `$HERE/usr/share` to `XDG_DATA_DIRS` so the `rauh` window icon resolves, and falls back to host `gdk-pixbuf` loader caches when unbundled.
+- **Krita-style startup splash loader**: added an undecorated startup window showing the Rauh logo, version, detected OS, icon theme check, backend count, and live progress while initial installed packages, updates, repositories, and storage metrics load (with a 4.5s safety timeout).
+- **AppImage launcher fallback**: `crates/package-appimage` now also inspects stderr for `dlopen` / `libfuse.so.2` / `fusermount` / `/dev/fuse` failures and automatically retries with `--appimage-extract-and-run`.
+- **Reproducible AppImage CI**: pinned `appimagetool` to `1.9.1`, added `libgdk-pixbuf2.0-bin` and `librsvg2-common` to CI and `Dockerfile.portable`, and wired `AppImage/type2-runtime` (static `libfuse2`, eliminating the dynamic host `libfuse.so.2` dependency) with optional `APPIMAGE_RUNTIME_SHA256` verification in `packaging/appimage/build.sh`.
+
 ## 0.1.5 (2026-12-21)
 
 - Added native **DNF / RPM** backend (`crates/package-dnf`) supporting both `dnf` and `dnf5` (Fedora, Nobara, RHEL, Rocky, AlmaLinux) with RPM size tracking in the Dashboard Treemap.

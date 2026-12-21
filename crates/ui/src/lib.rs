@@ -719,6 +719,27 @@ fn load_app_logo_texture() -> Option<gtk4::gdk::Texture> {
 }
 
 #[cfg(feature = "gtk")]
+fn detect_os_pretty_name() -> String {
+    if let Ok(val) = std::env::var("RAUH_DETECTED_OS_PRETTY") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(content) = std::fs::read_to_string("/etc/os-release") {
+        for key in ["PRETTY_NAME=", "NAME="] {
+            if let Some(line) = content.lines().find(|l| l.starts_with(key)) {
+                let raw = line[key.len()..].trim().trim_matches('"');
+                if !raw.is_empty() {
+                    return raw.to_string();
+                }
+            }
+        }
+    }
+    "Linux".to_string()
+}
+
+#[cfg(feature = "gtk")]
 fn show_plan_dialog(
     parent: &libadwaita::ApplicationWindow,
     title: &str,
@@ -1145,6 +1166,162 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             .default_height(820)
             .content(&main_box)
             .build();
+
+        let os_pretty_name = detect_os_pretty_name();
+        let avail_backend_count = backend_infos.iter().filter(|b| b.available).count();
+        let total_backend_count = backend_infos.len();
+
+        let splash_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        splash_box.set_valign(gtk4::Align::Center);
+        splash_box.set_halign(gtk4::Align::Fill);
+        splash_box.set_margin_top(28);
+        splash_box.set_margin_bottom(28);
+        splash_box.set_margin_start(32);
+        splash_box.set_margin_end(32);
+
+        if let Some(tex) = &app_logo_tex {
+            let splash_logo = gtk4::Image::from_paintable(Some(tex));
+            splash_logo.set_pixel_size(72);
+            splash_logo.set_halign(gtk4::Align::Center);
+            splash_box.append(&splash_logo);
+        }
+        let splash_title = gtk4::Label::new(Some("Rauh"));
+        splash_title.add_css_class("title-1");
+        splash_box.append(&splash_title);
+
+        let splash_subtitle = gtk4::Label::new(Some(&format!(
+            "v{} · {}",
+            env!("CARGO_PKG_VERSION"),
+            os_pretty_name
+        )));
+        splash_subtitle.add_css_class("dim-label");
+        splash_box.append(&splash_subtitle);
+
+        let splash_progress = gtk4::ProgressBar::new();
+        splash_progress.set_fraction(0.25);
+        splash_progress.set_margin_top(8);
+        splash_box.append(&splash_progress);
+
+        let splash_status = gtk4::Label::new(Some(&format!(
+            "Detected {avail_backend_count}/{total_backend_count} package backends · checking icons..."
+        )));
+        splash_status.add_css_class("caption");
+        splash_status.add_css_class("dim-label");
+        splash_status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        splash_box.append(&splash_status);
+
+        let splash = adw::Window::builder()
+            .application(app)
+            .title("Starting Rauh…")
+            .default_width(420)
+            .default_height(260)
+            .resizable(false)
+            .decorated(false)
+            .content(&splash_box)
+            .build();
+        splash.present();
+
+        // Check symbolic icon readiness on the active display (best effort).
+        if let Some(display) = gtk4::gdk::Display::default() {
+            let theme = gtk4::IconTheme::for_display(&display);
+            let missing: Vec<&str> = [
+                "go-home-symbolic",
+                "system-search-symbolic",
+                "package-x-generic-symbolic",
+                "software-update-available-symbolic",
+                "document-open-recent-symbolic",
+                "network-server-symbolic",
+                "emblem-system-symbolic",
+            ]
+            .into_iter()
+            .filter(|name| !theme.has_icon(name))
+            .collect();
+            if missing.is_empty() {
+                splash_status.set_text(&format!(
+                    "Icons OK · loading {avail_backend_count}/{total_backend_count} backends for {os_pretty_name}…"
+                ));
+            } else {
+                splash_status.set_text(&format!(
+                    "Warning: missing {} icon(s) · loading backends…",
+                    missing.len()
+                ));
+            }
+        }
+
+        let splash_done = Rc::new(std::cell::Cell::new(false));
+        let got_installed = Rc::new(std::cell::Cell::new(false));
+        let got_updates = Rc::new(std::cell::Cell::new(false));
+        let got_repos = Rc::new(std::cell::Cell::new(false));
+        let got_storage = Rc::new(std::cell::Cell::new(false));
+
+        let finish_splash: Rc<dyn Fn()> = {
+            let splash_w = splash.downgrade();
+            let main_w = window.downgrade();
+            let done = splash_done.clone();
+            let prog = splash_progress.downgrade();
+            let st = splash_status.downgrade();
+            Rc::new(move || {
+                if done.get() {
+                    return;
+                }
+                done.set(true);
+                if let Some(p) = prog.upgrade() {
+                    p.set_fraction(1.0);
+                }
+                if let Some(s) = st.upgrade() {
+                    s.set_text("Ready!");
+                }
+                if let Some(sp) = splash_w.upgrade() {
+                    sp.close();
+                }
+                if let Some(mw) = main_w.upgrade() {
+                    mw.present();
+                }
+            })
+        };
+
+        // Safety timeout so slow/offline remotes never block startup indefinitely.
+        {
+            let finish_timeout = finish_splash.clone();
+            gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(4500), move || {
+                finish_timeout();
+            });
+        }
+
+        let update_splash_progress: Rc<dyn Fn(&str)> = {
+            let gi = got_installed.clone();
+            let gu = got_updates.clone();
+            let gr = got_repos.clone();
+            let gs = got_storage.clone();
+            let prog = splash_progress.downgrade();
+            let st = splash_status.downgrade();
+            let finish = finish_splash.clone();
+            Rc::new(move |msg: &str| {
+                let mut completed = 0u32;
+                if gi.get() {
+                    completed += 1;
+                }
+                if gu.get() {
+                    completed += 1;
+                }
+                if gr.get() {
+                    completed += 1;
+                }
+                if gs.get() {
+                    completed += 1;
+                }
+                let frac = 0.25 + (completed as f64 / 4.0) * 0.75;
+                if let Some(p) = prog.upgrade() {
+                    p.set_fraction(frac);
+                }
+                if let Some(s) = st.upgrade() {
+                    s.set_text(msg);
+                }
+                if completed >= 4 {
+                    finish();
+                }
+            })
+        };
 
         // Shared async message bus
         enum UiEvent {
@@ -2222,10 +2399,16 @@ pub fn run_gui(ctx: UiContext) -> i32 {
 
         let render_installed_poll = render_installed.clone();
         let refresh_all_poll = refresh_all.clone();
+        let gi_poll = got_installed.clone();
+        let gu_poll = got_updates.clone();
+        let gr_poll = got_repos.clone();
+        let gs_poll = got_storage.clone();
+        let splash_upd_poll = update_splash_progress.clone();
         gtk4::glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
             while let Ok(ev) = rx.try_recv() {
                 match ev {
                     UiEvent::Installed(pkgs) => {
+                        let pkg_len = pkgs.len();
                         let mut counts =
                             std::collections::BTreeMap::<bauh_domain::BackendKind, usize>::new();
                         for p in &pkgs {
@@ -2265,9 +2448,13 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                             .map(|e| e.text().to_string())
                             .unwrap_or_default();
                         render_installed_poll(&q);
+                        if !gi_poll.replace(true) {
+                            splash_upd_poll(&format!("Loaded {pkg_len} installed packages"));
+                        }
                     }
                     UiEvent::Updates(upds) => {
-                        *updates_count.borrow_mut() = upds.len();
+                        let upd_len = upds.len();
+                        *updates_count.borrow_mut() = upd_len;
                         if let Some(s) = stats_weak.upgrade() {
                             s.set_text(&format!(
                                 "{} installed packages · {} updates available",
@@ -2325,6 +2512,9 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                                     list.append(&row);
                                 }
                             }
+                        }
+                        if !gu_poll.replace(true) {
+                            splash_upd_poll(&format!("Checked updates ({upd_len} available)"));
                         }
                     }
                     UiEvent::Search(pkgs) => {
@@ -2429,8 +2619,12 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                         if let Some(area) = treemap_area_weak.upgrade() {
                             area.queue_draw();
                         }
+                        if !gs_poll.replace(true) {
+                            splash_upd_poll("Scanned disk & package storage");
+                        }
                     }
                     UiEvent::Repos(repos) => {
+                        let repo_len = repos.len();
                         if let Some(list) = repos_weak.upgrade() {
                             while let Some(c) = list.first_child() {
                                 list.remove(&c);
@@ -2442,6 +2636,9 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                                     .build();
                                 list.append(&row);
                             }
+                        }
+                        if !gr_poll.replace(true) {
+                            splash_upd_poll(&format!("Loaded {repo_len} repositories"));
                         }
                     }
                 }
@@ -2504,8 +2701,8 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         stack.set_hexpand(true);
         content.append(&stack);
         main_box.append(&content);
-
-        window.present();
+        // Main window is presented by `finish_splash()` once initial OS/backend checks complete
+        // (or after the 4.5s safety timeout).
     });
 
     app.run().into()

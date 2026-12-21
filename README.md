@@ -14,7 +14,7 @@ Rauh lets you discover, inspect, install, update, and remove applications across
 
 ## Why Rauh? (Rauh vs. its grandfather `bauh`)
 
-| Aspect | `bauh` v0.10.7 (Python / PyQt5) | **Rauh** 0.1.0 (Rust / GTK4 + libadwaita) |
+| Aspect | `bauh` v0.10.7 (Python / PyQt5) | **Rauh** 0.2.0 (Rust / GTK4 + libadwaita) |
 | --- | --- | --- |
 | **Runtime** | Python 3 + PyQt5 + pip stack | Native compiled Rust binary (zero Python) |
 | **Python 3.14 compatibility** | Crashes (`pkgutil.find_loader` removed) | Completely immune — no Python needed |
@@ -44,10 +44,15 @@ Rauh lets you discover, inspect, install, update, and remove applications across
 
 - **Unified Backends**: Arch (`pacman`, `pamac`, `yay`, `paru` — all read from the shared ALPM database), AUR (RPC v5 + `.SRCINFO` parsing), Debian / APT (`dpkg-query` + `aptitude` / `apt-get`), Fedora / RHEL (`dnf` / `dnf5` + `rpm`), openSUSE (`zypper` + `rpm`), Flatpak (+ Flathub API v1), Snap (`snapd` Unix socket + CLI), AppImage (auto-discovery + `.desktop` integration + automatic `--appimage-extract-and-run` fallback without FUSE2), and Web Applications.
 - **Responsive Desktop UI (GTK4 + libadwaita)**:
+  - **Startup Splash Loader** (Krita-style) detects your host OS (`/etc/os-release`), verifies symbolic icon theme readiness, probes available package backends, and pre-loads initial counts before revealing the main window (with a 4.5s safety timeout for offline/slow remotes).
   - **Dashboard** with live installed counts per backend and status icons (`READY` / `MISSING`).
   - **Discover** with parallel cross-backend search and loading spinner.
   - **Installed** with instant text search and backend dropdown filter (`All`, `Arch`, `AUR`, `APT / Debian`, `DNF / RPM`, `Zypper / openSUSE`, `Flatpak`, `Snap`, `AppImage`, `Web`).
   - **Updates**, **History** (SQLite with success/failure icons), **Repositories**, and **Settings** (live Dark Mode switch, Download Concurrency spinner, AUR toggle — saved atomically).
+- **Cross-Distro Portable AppImage**:
+  - Bundles `gdk-pixbuf` SVG/PNG loaders (with `librsvg` transitive dependencies) and generates a relocatable `loaders.cache` at launch so icons render properly across Ubuntu/Debian, Arch/Manjaro, Fedora, and openSUSE — not just Ubuntu 22.04.
+  - `AppRun` detects `/etc/os-release`, exports `RAUH_DETECTED_OS*`, prepends `$HERE/usr/share` to `XDG_DATA_DIRS` (for the `rauh` window icon), and falls back cleanly to host loader caches when unbundled.
+  - Uses pinned `appimagetool` (`1.9.1`) and static `AppImage/type2-runtime` (statically linked `libfuse2`, removing the dynamic host `libfuse.so.2` dependency).
 - **Safe Confirmation & Live Output**: Every Install, Update, or Remove previews the exact command first, then streams real-time stdout/stderr with exit status and records the result in SQLite.
 - **Scriptable CLI**: `backends`, `installed`, `search`, `updates [--notify]`, `repos`, `history`, `backup-status`, and `download --sha256` (all list commands support `--json`).
 
@@ -62,11 +67,11 @@ chmod +x Rauh-x86_64.AppImage
 ./Rauh-x86_64.AppImage
 ```
 
-> **Ubuntu 24.04 / systems without FUSE2**: if `libfuse.so.2` is not installed, run:
+> **Containers / sandboxes without `/dev/fuse` or `fusermount`**: the release AppImage embeds the static `AppImage/type2-runtime` so Ubuntu 24.04+ hosts no longer need `libfuse.so.2` installed. In restricted environments where `/dev/fuse` or `fusermount` is unavailable, run:
 > ```bash
 > ./Rauh-x86_64.AppImage --appimage-extract-and-run
 > ```
-> or install `libfuse2t64` (`sudo apt install libfuse2t64`). Rauh also automatically applies `--appimage-extract-and-run` when launching your installed AppImages on hosts without FUSE2.
+> When launching your *installed* AppImages, Rauh automatically detects missing FUSE2 support and also retries with `--appimage-extract-and-run` if a `dlopen` / `fusermount` mount error occurs on stderr.
 
 CLI usage:
 
