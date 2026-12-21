@@ -12,15 +12,6 @@ pub const BACKEND_PALETTE: &[(&str, (f64, f64, f64))] = &[
     ("Arch / AUR", (0.18, 0.52, 0.96)),   // vivid blue
 ];
 
-const DISK_PALETTE: &[(f64, f64, f64)] = &[
-    (0.22, 0.52, 0.86), // steel blue
-    (0.92, 0.50, 0.18), // warm orange
-    (0.18, 0.72, 0.50), // sea green
-    (0.60, 0.36, 0.88), // amethyst
-    (0.90, 0.72, 0.14), // gold
-    (0.86, 0.30, 0.48), // rose
-];
-
 pub fn backend_color(name: &str) -> (f64, f64, f64) {
     for (n, col) in BACKEND_PALETTE {
         if *n == name {
@@ -31,16 +22,23 @@ pub fn backend_color(name: &str) -> (f64, f64, f64) {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct SunburstSlice {
+pub struct DiskHitTarget {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
     pub label: String,
-    pub detail: String,
+    pub tooltip: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BarSegment {
+    pub label: String,
     pub bytes: u64,
-    pub share_pct: f64,
-    pub ring: usize,
-    pub start_angle: f64,
-    pub end_angle: f64,
+    pub pct_of_disk: f64,
     pub color: (f64, f64, f64),
-    pub alpha: f64,
+    pub x: f64,
+    pub w: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,222 +54,171 @@ pub struct TreemapRect {
     pub is_group: bool,
 }
 
-/// Builds concentric sunburst arcs:
-/// - Ring 0: mounted disk partitions
-/// - Ring 1: used vs free within each partition
-/// - Ring 2: package manager backends inside the root (or largest) partition's used space
-/// - Ring 3: top individual packages/files inside wide backend arcs
-pub fn build_sunburst_slices(
+/// Computes hit-testable regions for the Disk Overview chart:
+/// - Equal-width donut gauge cards for each mounted partition (top row)
+/// - Stacked horizontal storage breakdown bar for the primary partition (bottom strip)
+pub fn build_disk_overview_layout(
     disks: &[DiskUsage],
     backends: &[BackendStorage],
-) -> Vec<SunburstSlice> {
-    let total_all: u64 = disks
-        .iter()
-        .fold(0u64, |acc, d| acc.saturating_add(d.total_bytes));
-    if total_all == 0 {
-        return Vec::new();
-    }
-
-    let primary_idx = disks
-        .iter()
-        .position(|d| d.mountpoint == "/")
-        .unwrap_or_else(|| {
-            disks
-                .iter()
-                .enumerate()
-                .max_by_key(|(_, d)| d.total_bytes)
-                .map(|(i, _)| i)
-                .unwrap_or(0)
-        });
-
-    let mut slices = Vec::new();
-    let full = 2.0 * PI;
-    let mut cursor = -PI / 2.0;
-
-    for (idx, disk) in disks.iter().enumerate() {
-        let span = full * (disk.total_bytes as f64 / total_all as f64);
-        if span < 0.002 {
-            cursor += span;
-            continue;
-        }
-        let d_start = cursor;
-        let d_end = cursor + span;
-        let col = DISK_PALETTE[idx % DISK_PALETTE.len()];
-        let disk_pct = (disk.used_bytes as f64 / disk.total_bytes as f64) * 100.0;
-
-        // Ring 0: partition arc
-        slices.push(SunburstSlice {
-            label: disk.mountpoint.clone(),
-            detail: format!("{} ({}) · {:.1}% used", disk.source, disk.fstype, disk_pct),
-            bytes: disk.total_bytes,
-            share_pct: (disk.total_bytes as f64 / total_all as f64) * 100.0,
-            ring: 0,
-            start_angle: d_start,
-            end_angle: d_end,
-            color: col,
-            alpha: 0.92,
-        });
-
-        // Ring 1: used vs free
-        let used_ratio = (disk.used_bytes as f64 / disk.total_bytes as f64).clamp(0.0, 1.0);
-        let used_span = span * used_ratio;
-        let used_end = d_start + used_span;
-
-        if used_span >= 0.002 {
-            slices.push(SunburstSlice {
-                label: format!("Used ({})", disk.mountpoint),
-                detail: format!("{:.1}% of {}", disk_pct, format_bytes(disk.total_bytes)),
-                bytes: disk.used_bytes,
-                share_pct: disk_pct,
-                ring: 1,
-                start_angle: d_start,
-                end_angle: used_end,
-                color: lighten(col, 0.14),
-                alpha: 0.95,
-            });
-        }
-        if d_end - used_end >= 0.002 {
-            let free_pct = 100.0 - disk_pct;
-            slices.push(SunburstSlice {
-                label: format!("Free ({})", disk.mountpoint),
-                detail: format!("{:.1}% of {}", free_pct, format_bytes(disk.total_bytes)),
-                bytes: disk.avail_bytes,
-                share_pct: free_pct,
-                ring: 1,
-                start_angle: used_end,
-                end_angle: d_end,
-                color: (0.60, 0.64, 0.70),
-                alpha: 0.45,
-            });
-        }
-
-        // Ring 2 & 3: package manager breakdown on primary partition's used space
-        if idx == primary_idx && used_span >= 0.02 && disk.used_bytes > 0 {
-            let mut b_cursor = d_start;
-            let mut tracked_sum: u64 = 0;
-
-            for b in backends.iter().filter(|b| b.bytes > 0) {
-                let capped = b.bytes.min(disk.used_bytes.saturating_sub(tracked_sum));
-                if capped == 0 {
-                    continue;
-                }
-                tracked_sum = tracked_sum.saturating_add(capped);
-                let b_span = used_span * (capped as f64 / disk.used_bytes as f64);
-                if b_span < 0.004 {
-                    b_cursor += b_span;
-                    continue;
-                }
-                let b_start = b_cursor;
-                let b_end = b_cursor + b_span;
-                let b_col = backend_color(&b.name);
-                let b_pct = (b.bytes as f64 / disk.used_bytes as f64) * 100.0;
-
-                slices.push(SunburstSlice {
-                    label: b.name.clone(),
-                    detail: format!("{} · {:.1}% of used", b.detail, b_pct),
-                    bytes: b.bytes,
-                    share_pct: b_pct,
-                    ring: 2,
-                    start_angle: b_start,
-                    end_angle: b_end,
-                    color: b_col,
-                    alpha: 0.94,
-                });
-
-                // Ring 3: top individual items inside wide backend arcs
-                if b_span >= 0.08 && !b.children.is_empty() && b.bytes > 0 {
-                    let mut c_cursor = b_start;
-                    for (ci, child) in b.children.iter().take(18).enumerate() {
-                        if child.bytes == 0 {
-                            continue;
-                        }
-                        let c_span = b_span * (child.bytes as f64 / b.bytes as f64);
-                        if c_span < 0.012 {
-                            c_cursor += c_span;
-                            continue;
-                        }
-                        let c_end = (c_cursor + c_span).min(b_end);
-                        let shade = if ci % 2 == 0 { 0.22 } else { -0.06 };
-                        slices.push(SunburstSlice {
-                            label: child.name.clone(),
-                            detail: format!("{} · {}", b.name, format_bytes(child.bytes)),
-                            bytes: child.bytes,
-                            share_pct: (child.bytes as f64 / b.bytes as f64) * 100.0,
-                            ring: 3,
-                            start_angle: c_cursor,
-                            end_angle: c_end,
-                            color: lighten(b_col, shade),
-                            alpha: 0.90,
-                        });
-                        c_cursor = c_end;
-                    }
-                }
-                b_cursor = b_end;
-            }
-
-            // Remaining system / user data
-            let other_bytes = disk.used_bytes.saturating_sub(tracked_sum);
-            if used_end - b_cursor >= 0.005 && other_bytes > 0 {
-                let other_pct = (other_bytes as f64 / disk.used_bytes as f64) * 100.0;
-                slices.push(SunburstSlice {
-                    label: "System / Other".to_string(),
-                    detail: format!("{:.1}% of used disk", other_pct),
-                    bytes: other_bytes,
-                    share_pct: other_pct,
-                    ring: 2,
-                    start_angle: b_cursor,
-                    end_angle: used_end,
-                    color: (0.48, 0.52, 0.58),
-                    alpha: 0.72,
-                });
-            }
-        }
-
-        cursor = d_end;
-    }
-
-    slices
-}
-
-/// Geometry helper shared between sunburst drawing and hit-testing.
-pub fn sunburst_radii(width: f64, height: f64) -> (f64, f64, f64) {
-    let cx = width / 2.0;
-    let cy = height / 2.0;
-    let max_r = (width.min(height) / 2.0 - 12.0).max(40.0);
-    (cx, cy, max_r)
-}
-
-fn ring_bounds(max_r: f64, ring: usize) -> (f64, f64) {
-    match ring {
-        0 => (max_r * 0.34, max_r * 0.54),
-        1 => (max_r * 0.56, max_r * 0.71),
-        2 => (max_r * 0.73, max_r * 0.88),
-        _ => (max_r * 0.90, max_r * 1.00),
-    }
-}
-
-pub fn hit_test_sunburst(
-    slices: &[SunburstSlice],
     width: f64,
     height: f64,
+) -> (Vec<DiskHitTarget>, Vec<BarSegment>, f64, f64) {
+    if disks.is_empty() || width < 60.0 || height < 80.0 {
+        return (Vec::new(), Vec::new(), 0.0, 0.0);
+    }
+
+    let pad = 14.0;
+    let gap = 12.0;
+    let bar_section_h = 64.0;
+    let card_y = pad;
+    let card_h = (height - pad * 2.0 - bar_section_h).max(110.0);
+
+    let shown = disks.len().min(6);
+    let total_gap = gap * (shown.saturating_sub(1) as f64);
+    let card_w = ((width - pad * 2.0 - total_gap) / shown as f64).max(90.0);
+
+    let mut targets = Vec::new();
+    for (i, d) in disks.iter().take(shown).enumerate() {
+        let cx = pad + i as f64 * (card_w + gap);
+        let pct = if d.total_bytes > 0 {
+            (d.used_bytes as f64 / d.total_bytes as f64) * 100.0
+        } else {
+            0.0
+        };
+        targets.push(DiskHitTarget {
+            x: cx,
+            y: card_y,
+            w: card_w,
+            h: card_h,
+            label: d.mountpoint.clone(),
+            tooltip: format!(
+                "{} ({}, {}) — {} used · {} free · {} total ({:.1}%)",
+                d.mountpoint,
+                d.source,
+                d.fstype,
+                format_bytes(d.used_bytes),
+                format_bytes(d.avail_bytes),
+                format_bytes(d.total_bytes),
+                pct
+            ),
+        });
+    }
+
+    // Stacked breakdown bar for primary partition (prefer "/")
+    let primary = disks
+        .iter()
+        .find(|d| d.mountpoint == "/")
+        .unwrap_or(&disks[0]);
+    let bar_y = card_y + card_h + 28.0;
+    let bar_h = 18.0;
+    let bar_w = (width - pad * 2.0).max(20.0);
+    let mut segments = Vec::new();
+
+    if primary.total_bytes > 0 {
+        let mut cursor_x = pad;
+        let mut tracked_bytes: u64 = 0;
+
+        for b in backends.iter().filter(|b| b.bytes > 0) {
+            let capped = b
+                .bytes
+                .min(primary.used_bytes.saturating_sub(tracked_bytes));
+            if capped == 0 {
+                continue;
+            }
+            tracked_bytes = tracked_bytes.saturating_add(capped);
+            let seg_w = bar_w * (capped as f64 / primary.total_bytes as f64);
+            let pct_of_disk = (capped as f64 / primary.total_bytes as f64) * 100.0;
+            segments.push(BarSegment {
+                label: b.name.clone(),
+                bytes: b.bytes,
+                pct_of_disk,
+                color: backend_color(&b.name),
+                x: cursor_x,
+                w: seg_w,
+            });
+            targets.push(DiskHitTarget {
+                x: cursor_x,
+                y: bar_y,
+                w: seg_w.max(2.0),
+                h: bar_h,
+                label: b.name.clone(),
+                tooltip: format!(
+                    "{} — {} ({:.1}% of {})",
+                    b.name,
+                    format_bytes(b.bytes),
+                    pct_of_disk,
+                    primary.mountpoint
+                ),
+            });
+            cursor_x += seg_w;
+        }
+
+        let other_bytes = primary.used_bytes.saturating_sub(tracked_bytes);
+        if other_bytes > 0 {
+            let seg_w = bar_w * (other_bytes as f64 / primary.total_bytes as f64);
+            let pct_of_disk = (other_bytes as f64 / primary.total_bytes as f64) * 100.0;
+            segments.push(BarSegment {
+                label: "System / Other".to_string(),
+                bytes: other_bytes,
+                pct_of_disk,
+                color: (0.46, 0.51, 0.59),
+                x: cursor_x,
+                w: seg_w,
+            });
+            targets.push(DiskHitTarget {
+                x: cursor_x,
+                y: bar_y,
+                w: seg_w.max(2.0),
+                h: bar_h,
+                label: "System / Other".to_string(),
+                tooltip: format!(
+                    "System / Other — {} ({:.1}% of {})",
+                    format_bytes(other_bytes),
+                    pct_of_disk,
+                    primary.mountpoint
+                ),
+            });
+            cursor_x += seg_w;
+        }
+
+        if primary.avail_bytes > 0 {
+            let seg_w = (pad + bar_w - cursor_x).max(0.0);
+            let pct_of_disk = (primary.avail_bytes as f64 / primary.total_bytes as f64) * 100.0;
+            segments.push(BarSegment {
+                label: "Free".to_string(),
+                bytes: primary.avail_bytes,
+                pct_of_disk,
+                color: (0.70, 0.74, 0.79),
+                x: cursor_x,
+                w: seg_w,
+            });
+            targets.push(DiskHitTarget {
+                x: cursor_x,
+                y: bar_y,
+                w: seg_w.max(2.0),
+                h: bar_h,
+                label: "Free".to_string(),
+                tooltip: format!(
+                    "Free space on {} — {} ({:.1}%)",
+                    primary.mountpoint,
+                    format_bytes(primary.avail_bytes),
+                    pct_of_disk
+                ),
+            });
+        }
+    }
+
+    (targets, segments, bar_y, bar_h)
+}
+
+pub fn hit_test_disk_overview(
+    targets: &[DiskHitTarget],
     px: f64,
     py: f64,
-) -> Option<&SunburstSlice> {
-    let (cx, cy, max_r) = sunburst_radii(width, height);
-    let dx = px - cx;
-    let dy = py - cy;
-    let dist = (dx * dx + dy * dy).sqrt();
-    if dist < max_r * 0.34 || dist > max_r {
-        return None;
-    }
-    let mut angle = dy.atan2(dx);
-    if angle < -PI / 2.0 {
-        angle += 2.0 * PI;
-    }
-    slices.iter().find(|s| {
-        let (r_in, r_out) = ring_bounds(max_r, s.ring);
-        dist >= r_in && dist <= r_out && angle >= s.start_angle && angle <= s.end_angle
-    })
+) -> Option<&DiskHitTarget> {
+    targets
+        .iter()
+        .find(|t| px >= t.x && px <= t.x + t.w && py >= t.y && py <= t.y + t.h)
 }
 
 /// Squarified treemap layout (Bruls, Huizinga, van Wijk).
@@ -388,13 +335,16 @@ fn layout_row(
     }
 }
 
+pub const TREEMAP_LEGEND_H: f64 = 34.0;
+
 pub fn build_treemap_rects(
     backends: &[BackendStorage],
     width: f64,
     height: f64,
 ) -> Vec<TreemapRect> {
     let active: Vec<&BackendStorage> = backends.iter().filter(|b| b.bytes > 0).collect();
-    if active.is_empty() || width < 10.0 || height < 10.0 {
+    let plot_h = (height - TREEMAP_LEGEND_H).max(10.0);
+    if active.is_empty() || width < 10.0 || plot_h < 20.0 {
         return Vec::new();
     }
     let top_items: Vec<(usize, u64)> = active
@@ -405,7 +355,7 @@ pub fn build_treemap_rects(
     let pad = 2.0;
     let group_layout = squarify_treemap(
         &top_items,
-        (pad, pad, width - 2.0 * pad, height - 2.0 * pad),
+        (pad, pad, width - 2.0 * pad, plot_h - 2.0 * pad),
     );
 
     let mut rects = Vec::new();
@@ -465,7 +415,6 @@ pub fn build_treemap_rects(
 }
 
 pub fn hit_test_treemap(rects: &[TreemapRect], px: f64, py: f64) -> Option<&TreemapRect> {
-    // Prefer leaf tiles over outer group boxes
     rects
         .iter()
         .filter(|r| !r.is_group)
@@ -491,25 +440,34 @@ fn lighten(color: (f64, f64, f64), amount: f64) -> (f64, f64, f64) {
 }
 
 #[cfg(feature = "gtk")]
-pub fn draw_sunburst(
+pub fn draw_disk_overview(
     cr: &gtk4::cairo::Context,
     width: f64,
     height: f64,
     dark: bool,
     disks: &[DiskUsage],
     backends: &[BackendStorage],
-    hovered: Option<&SunburstSlice>,
-) {
-    let (cx, cy, max_r) = sunburst_radii(width, height);
+    hovered: Option<&DiskHitTarget>,
+) -> Vec<DiskHitTarget> {
     let bg = if dark {
         (0.14, 0.14, 0.16)
     } else {
-        (0.98, 0.98, 0.99)
+        (0.98, 0.98, 1.0)
     };
-    let sep = if dark {
-        (0.11, 0.11, 0.13)
+    let card_bg = if dark {
+        (0.19, 0.19, 0.22)
     } else {
         (1.0, 1.0, 1.0)
+    };
+    let card_border = if dark {
+        (1.0, 1.0, 1.0, 0.09)
+    } else {
+        (0.0, 0.0, 0.0, 0.08)
+    };
+    let track = if dark {
+        (1.0, 1.0, 1.0, 0.12)
+    } else {
+        (0.0, 0.0, 0.0, 0.09)
     };
     let fg = if dark {
         (0.94, 0.95, 0.97)
@@ -517,131 +475,202 @@ pub fn draw_sunburst(
         (0.12, 0.13, 0.16)
     };
     let sub_fg = if dark {
-        (0.72, 0.75, 0.80)
+        (0.68, 0.71, 0.77)
     } else {
-        (0.38, 0.41, 0.47)
+        (0.40, 0.43, 0.49)
     };
 
-    // Soft card fill
     cr.set_source_rgb(bg.0, bg.1, bg.2);
     let _ = cr.paint();
 
-    let slices = build_sunburst_slices(disks, backends);
-    if slices.is_empty() {
-        draw_centered_text(cr, cx, cy, "Reading disk usage…", 13.0, false, sub_fg);
-        return;
+    if disks.is_empty() {
+        draw_centered_text(
+            cr,
+            width / 2.0,
+            height / 2.0,
+            "Reading disk usage…",
+            13.0,
+            false,
+            sub_fg,
+        );
+        return Vec::new();
     }
 
-    for s in &slices {
-        let (r_in, r_out) = ring_bounds(max_r, s.ring);
-        let is_hov = hovered.map(|h| h == s).unwrap_or(false);
-        let col = if is_hov {
-            lighten(s.color, 0.24)
+    let (targets, segments, bar_y, bar_h) =
+        build_disk_overview_layout(disks, backends, width, height);
+    let pad = 14.0;
+    let shown = disks.len().min(6);
+
+    // 1. Drive cards with circular donut gauges
+    for (i, d) in disks.iter().take(shown).enumerate() {
+        let Some(t) = targets.get(i) else {
+            continue;
+        };
+        let is_hov = hovered.map(|h| h == t).unwrap_or(false);
+        let pct = if d.total_bytes > 0 {
+            (d.used_bytes as f64 / d.total_bytes as f64) * 100.0
         } else {
-            s.color
+            0.0
+        };
+        let frac = (pct / 100.0).clamp(0.0, 1.0);
+        let ring_col = if pct >= 90.0 {
+            (0.92, 0.30, 0.28)
+        } else if pct >= 75.0 {
+            (0.95, 0.62, 0.14)
+        } else {
+            (0.18, 0.76, 0.47)
         };
 
-        cr.new_path();
-        cr.arc(cx, cy, r_out, s.start_angle, s.end_angle);
-        cr.arc_negative(cx, cy, r_in, s.end_angle, s.start_angle);
-        cr.close_path();
-
-        cr.set_source_rgba(col.0, col.1, col.2, if is_hov { 1.0 } else { s.alpha });
+        draw_rounded_rect(cr, t.x, t.y, t.w, t.h, 12.0);
+        cr.set_source_rgb(card_bg.0, card_bg.1, card_bg.2);
         let _ = cr.fill_preserve();
-        cr.set_source_rgba(sep.0, sep.1, sep.2, if is_hov { 0.95 } else { 0.85 });
-        cr.set_line_width(if is_hov { 2.0 } else { 1.1 });
-        let _ = cr.stroke();
-
-        // Draw short label inside sufficiently wide arcs (rings 0 and 2)
-        let span = s.end_angle - s.start_angle;
-        if (s.ring == 0 || s.ring == 2) && span >= 0.42 && (r_out - r_in) >= 18.0 {
-            let mid_a = (s.start_angle + s.end_angle) / 2.0;
-            let mid_r = (r_in + r_out) / 2.0;
-            let lx = cx + mid_r * mid_a.cos();
-            let ly = cy + mid_r * mid_a.sin();
-            let text = truncate_label(&s.label, 12);
-            let lum = 0.299 * col.0 + 0.587 * col.1 + 0.114 * col.2;
-            let txt_col = if lum > 0.62 {
-                (0.08, 0.09, 0.11)
-            } else {
-                (1.0, 1.0, 1.0)
-            };
-            draw_centered_text(cr, lx, ly, &text, 10.5, true, txt_col);
+        if is_hov {
+            cr.set_source_rgba(ring_col.0, ring_col.1, ring_col.2, 0.85);
+            cr.set_line_width(1.8);
+        } else {
+            cr.set_source_rgba(card_border.0, card_border.1, card_border.2, card_border.3);
+            cr.set_line_width(1.0);
         }
-    }
-
-    // Center summary circle
-    let center_r = max_r * 0.315;
-    cr.new_path();
-    cr.arc(cx, cy, center_r, 0.0, 2.0 * PI);
-    if let Some(h) = hovered {
-        cr.set_source_rgba(
-            h.color.0 * 0.35 + bg.0 * 0.65,
-            h.color.1 * 0.35 + bg.1 * 0.65,
-            h.color.2 * 0.35 + bg.2 * 0.65,
-            1.0,
-        );
-        let _ = cr.fill_preserve();
-        cr.set_source_rgba(h.color.0, h.color.1, h.color.2, 0.9);
-        cr.set_line_width(2.0);
         let _ = cr.stroke();
 
+        // Donut gauge
+        let cx = t.x + t.w / 2.0;
+        let max_r = ((t.w * 0.28).min((t.h - 68.0) * 0.48)).clamp(24.0, 44.0);
+        let cy = t.y + 14.0 + max_r;
+        let lw = (max_r * 0.25).clamp(6.0, 11.0);
+
+        cr.set_line_width(lw);
+        cr.set_line_cap(gtk4::cairo::LineCap::Round);
+        cr.new_path();
+        cr.arc(cx, cy, max_r - lw / 2.0, 0.0, 2.0 * PI);
+        cr.set_source_rgba(track.0, track.1, track.2, track.3);
+        let _ = cr.stroke();
+
+        if frac > 0.002 {
+            let start = -PI / 2.0;
+            let end = start + frac * 2.0 * PI;
+            cr.new_path();
+            cr.arc(cx, cy, max_r - lw / 2.0, start, end);
+            cr.set_source_rgb(ring_col.0, ring_col.1, ring_col.2);
+            let _ = cr.stroke();
+        }
+        cr.set_line_cap(gtk4::cairo::LineCap::Butt);
+
+        draw_centered_text(cr, cx, cy, &format!("{pct:.0}%"), 14.5, true, fg);
+
+        // Mountpoint & sizes below donut
+        let text_top = cy + max_r + 14.0;
+        let max_chars = ((t.w - 16.0) / 7.2).max(8.0) as usize;
         draw_centered_text(
             cr,
             cx,
-            cy - 15.0,
-            &truncate_label(&h.label, 14),
-            11.5,
+            text_top,
+            &truncate_label(&d.mountpoint, max_chars),
+            12.5,
             true,
             fg,
         );
-        draw_centered_text(cr, cx, cy + 3.0, &format_bytes(h.bytes), 13.0, true, fg);
         draw_centered_text(
             cr,
             cx,
-            cy + 20.0,
-            &format!("{:.1}%", h.share_pct),
+            text_top + 16.0,
+            &format!(
+                "{} / {}",
+                format_bytes(d.used_bytes),
+                format_bytes(d.total_bytes)
+            ),
             10.5,
             false,
             sub_fg,
         );
-    } else {
-        let total: u64 = disks
-            .iter()
-            .fold(0u64, |acc, d| acc.saturating_add(d.total_bytes));
-        let used: u64 = disks
-            .iter()
-            .fold(0u64, |acc, d| acc.saturating_add(d.used_bytes));
-        let pct = if total > 0 {
-            (used as f64 / total as f64) * 100.0
-        } else {
-            0.0
-        };
-        let accent = if pct >= 90.0 {
-            (0.92, 0.30, 0.28)
-        } else if pct >= 75.0 {
-            (0.95, 0.60, 0.14)
-        } else {
-            (0.22, 0.54, 0.90)
-        };
-        cr.set_source_rgba(accent.0, accent.1, accent.2, if dark { 0.26 } else { 0.12 });
-        let _ = cr.fill_preserve();
-        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.85);
-        cr.set_line_width(2.2);
-        let _ = cr.stroke();
-
-        draw_centered_text(cr, cx, cy - 16.0, "Total Used", 10.5, false, sub_fg);
-        draw_centered_text(cr, cx, cy + 2.0, &format_bytes(used), 14.0, true, fg);
         draw_centered_text(
             cr,
             cx,
-            cy + 19.0,
-            &format!("{pct:.0}% of {}", format_bytes(total)),
+            text_top + 31.0,
+            &format!("{} free · {}", format_bytes(d.avail_bytes), d.fstype),
             9.8,
             false,
             sub_fg,
         );
     }
+
+    // 2. Stacked horizontal storage breakdown bar for primary partition
+    let primary = disks
+        .iter()
+        .find(|d| d.mountpoint == "/")
+        .unwrap_or(&disks[0]);
+    let header_y = bar_y - 10.0;
+    cr.select_font_face(
+        "Sans",
+        gtk4::cairo::FontSlant::Normal,
+        gtk4::cairo::FontWeight::Bold,
+    );
+    cr.set_font_size(11.0);
+    cr.set_source_rgb(fg.0, fg.1, fg.2);
+    cr.move_to(pad, header_y);
+    let _ = cr.show_text(&format!("Breakdown on {}", primary.mountpoint));
+
+    let bar_w = (width - pad * 2.0).max(20.0);
+    cr.save().ok();
+    draw_rounded_rect(cr, pad, bar_y, bar_w, bar_h, 6.0);
+    cr.clip();
+    cr.set_source_rgba(track.0, track.1, track.2, track.3);
+    let _ = cr.paint();
+
+    for seg in &segments {
+        if seg.w <= 0.3 {
+            continue;
+        }
+        let is_hov = hovered
+            .map(|h| h.label == seg.label && (h.y - bar_y).abs() < 1.0)
+            .unwrap_or(false);
+        let col = if is_hov {
+            lighten(seg.color, 0.22)
+        } else {
+            seg.color
+        };
+        let alpha = if seg.label == "Free" {
+            if dark {
+                0.22
+            } else {
+                0.35
+            }
+        } else {
+            0.96
+        };
+        cr.rectangle(seg.x, bar_y, seg.w, bar_h);
+        cr.set_source_rgba(col.0, col.1, col.2, alpha);
+        let _ = cr.fill();
+    }
+    cr.restore().ok();
+
+    // Compact legend line under stacked bar
+    let mut lx = pad;
+    let ly = bar_y + bar_h + 15.0;
+    cr.select_font_face(
+        "Sans",
+        gtk4::cairo::FontSlant::Normal,
+        gtk4::cairo::FontWeight::Normal,
+    );
+    cr.set_font_size(10.0);
+    for seg in &segments {
+        let entry = format!("{} {}", seg.label, format_bytes(seg.bytes));
+        let est_w = 14.0 + entry.len() as f64 * 5.6 + 14.0;
+        if lx + est_w > width - pad {
+            break;
+        }
+        cr.new_path();
+        cr.arc(lx + 4.0, ly - 3.5, 4.0, 0.0, 2.0 * PI);
+        let alpha = if seg.label == "Free" { 0.45 } else { 1.0 };
+        cr.set_source_rgba(seg.color.0, seg.color.1, seg.color.2, alpha);
+        let _ = cr.fill();
+        cr.set_source_rgb(sub_fg.0, sub_fg.1, sub_fg.2);
+        cr.move_to(lx + 12.0, ly);
+        let _ = cr.show_text(&entry);
+        lx += est_w;
+    }
+
+    targets
 }
 
 #[cfg(feature = "gtk")]
@@ -650,23 +679,30 @@ pub fn draw_treemap(
     width: f64,
     height: f64,
     dark: bool,
+    backends: &[BackendStorage],
     rects: &[TreemapRect],
     hovered: Option<&TreemapRect>,
 ) {
     let bg = if dark {
         (0.11, 0.11, 0.13)
     } else {
-        (0.94, 0.95, 0.97)
+        (0.95, 0.96, 0.98)
     };
+    let fg = if dark {
+        (0.92, 0.94, 0.97)
+    } else {
+        (0.14, 0.16, 0.20)
+    };
+    let sub_fg = if dark {
+        (0.70, 0.73, 0.79)
+    } else {
+        (0.38, 0.41, 0.47)
+    };
+
     cr.set_source_rgb(bg.0, bg.1, bg.2);
     let _ = cr.paint();
 
     if rects.is_empty() {
-        let sub_fg = if dark {
-            (0.72, 0.75, 0.80)
-        } else {
-            (0.38, 0.41, 0.47)
-        };
         draw_centered_text(
             cr,
             width / 2.0,
@@ -690,7 +726,7 @@ pub fn draw_treemap(
         (0.10, 0.10, 0.12, 0.25)
     };
 
-    // Pass 1: groups
+    // Pass 1: backend groups
     for r in rects.iter().filter(|r| r.is_group) {
         cr.rectangle(r.x, r.y, r.w, r.h);
         cr.set_source_rgb(r.color.0, r.color.1, r.color.2);
@@ -705,7 +741,7 @@ pub fn draw_treemap(
         let _ = cr.stroke();
     }
 
-    // Pass 2: leaf tiles
+    // Pass 2: individual package/file tiles
     for r in rects.iter().filter(|r| !r.is_group) {
         let is_hov = hovered.map(|h| h == r).unwrap_or(false);
         let col = if is_hov {
@@ -725,7 +761,6 @@ pub fn draw_treemap(
         }
         let _ = cr.stroke();
 
-        // Inline label for big tiles
         if r.w >= 78.0 && r.h >= 34.0 && !is_hov {
             let lum = 0.299 * col.0 + 0.587 * col.1 + 0.114 * col.2;
             let txt_col = if lum > 0.62 {
@@ -756,7 +791,63 @@ pub fn draw_treemap(
         }
     }
 
-    // Pass 3: centered floating label badge for hovered tile (like "2.42 GB on disk")
+    // Pass 3: compact inline backend legend strip at bottom (no big ActionRow list needed)
+    let plot_bottom = height - TREEMAP_LEGEND_H;
+    cr.rectangle(0.0, plot_bottom, width, TREEMAP_LEGEND_H);
+    if dark {
+        cr.set_source_rgb(0.16, 0.16, 0.18);
+    } else {
+        cr.set_source_rgb(0.99, 0.99, 1.0);
+    }
+    let _ = cr.fill();
+    cr.move_to(0.0, plot_bottom);
+    cr.line_to(width, plot_bottom);
+    if dark {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.08);
+    } else {
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.08);
+    }
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    let mut lx = 12.0;
+    let ly = plot_bottom + 21.0;
+    let total_pkg: u64 = backends
+        .iter()
+        .fold(0u64, |acc, b| acc.saturating_add(b.bytes));
+    cr.select_font_face(
+        "Sans",
+        gtk4::cairo::FontSlant::Normal,
+        gtk4::cairo::FontWeight::Bold,
+    );
+    cr.set_font_size(10.5);
+    for b in backends.iter().filter(|b| b.available || b.bytes > 0) {
+        let pct = if total_pkg > 0 && b.bytes > 0 {
+            format!(" ({:.0}%)", (b.bytes as f64 / total_pkg as f64) * 100.0)
+        } else {
+            String::new()
+        };
+        let label = format!("{} {}{pct}", b.name, format_bytes(b.bytes));
+        let est_w = 14.0 + label.len() as f64 * 6.0 + 16.0;
+        if lx + est_w > width - 10.0 {
+            break;
+        }
+        let col = backend_color(&b.name);
+        cr.new_path();
+        cr.arc(lx + 4.5, ly - 3.5, 4.5, 0.0, 2.0 * PI);
+        cr.set_source_rgba(col.0, col.1, col.2, if b.bytes > 0 { 1.0 } else { 0.35 });
+        let _ = cr.fill();
+        cr.set_source_rgb(
+            if b.bytes > 0 { fg.0 } else { sub_fg.0 },
+            if b.bytes > 0 { fg.1 } else { sub_fg.1 },
+            if b.bytes > 0 { fg.2 } else { sub_fg.2 },
+        );
+        cr.move_to(lx + 13.0, ly);
+        let _ = cr.show_text(&label);
+        lx += est_w;
+    }
+
+    // Pass 4: centered floating label badge for hovered tile
     if let Some(h) = hovered {
         let title = if h.is_group {
             format!("{} · {} on disk", h.backend, format_bytes(h.bytes))
@@ -778,9 +869,9 @@ pub fn draw_treemap(
             let bw = ext.width() + 22.0;
             let bh = 28.0;
             let bx = (width - bw) / 2.0;
-            let by = (height - bh) / 2.0;
+            let by = (plot_bottom - bh) / 2.0;
             draw_rounded_rect(cr, bx, by, bw, bh, 7.0);
-            cr.set_source_rgba(0.08, 0.09, 0.12, 0.84);
+            cr.set_source_rgba(0.08, 0.09, 0.12, 0.86);
             let _ = cr.fill_preserve();
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.25);
             cr.set_line_width(1.0);
@@ -867,37 +958,39 @@ mod tests {
     }
 
     #[test]
-    fn sunburst_and_hit_test_work() {
-        let disks = vec![DiskUsage {
-            source: "/dev/sda2".to_string(),
-            fstype: "ext4".to_string(),
-            mountpoint: "/".to_string(),
-            total_bytes: 1000,
-            used_bytes: 600,
-            avail_bytes: 400,
-        }];
+    fn disk_overview_gives_every_disk_equal_card() {
+        let disks = vec![
+            DiskUsage {
+                source: "/dev/sda2".to_string(),
+                fstype: "ext4".to_string(),
+                mountpoint: "/".to_string(),
+                total_bytes: 100_000,
+                used_bytes: 86_000,
+                avail_bytes: 14_000,
+            },
+            DiskUsage {
+                source: "/dev/sda1".to_string(),
+                fstype: "vfat".to_string(),
+                mountpoint: "/boot/efi".to_string(),
+                total_bytes: 500,
+                used_bytes: 5,
+                avail_bytes: 495,
+            },
+        ];
         let backends = vec![BackendStorage {
             name: "Flatpak".to_string(),
-            bytes: 300,
-            detail: "2 apps".to_string(),
+            bytes: 15_000,
+            detail: "apps".to_string(),
             available: true,
-            children: vec![
-                StorageChild {
-                    name: "AppA".to_string(),
-                    bytes: 200,
-                },
-                StorageChild {
-                    name: "AppB".to_string(),
-                    bytes: 100,
-                },
-            ],
+            children: vec![],
         }];
-        let slices = build_sunburst_slices(&disks, &backends);
-        assert!(slices.iter().any(|s| s.ring == 0 && s.label == "/"));
-        assert!(slices.iter().any(|s| s.ring == 2 && s.label == "Flatpak"));
-        assert!(slices.iter().any(|s| s.ring == 3 && s.label == "AppA"));
-        // Center point should miss slices
-        assert!(hit_test_sunburst(&slices, 300.0, 300.0, 150.0, 150.0).is_none());
+        let (targets, segments, _, _) = build_disk_overview_layout(&disks, &backends, 800.0, 260.0);
+        // First two targets are equal-width drive cards
+        assert!((targets[0].w - targets[1].w).abs() < 0.01);
+        assert!(segments.iter().any(|s| s.label == "Flatpak"));
+        assert!(segments.iter().any(|s| s.label == "Free"));
+        let hit = hit_test_disk_overview(&targets, targets[1].x + 10.0, targets[1].y + 10.0);
+        assert_eq!(hit.unwrap().label, "/boot/efi");
     }
 
     #[test]
@@ -913,7 +1006,7 @@ mod tests {
             }],
         }];
         let rects = build_treemap_rects(&backends, 200.0, 150.0);
-        let hit = hit_test_treemap(&rects, 100.0, 75.0).unwrap();
+        let hit = hit_test_treemap(&rects, 100.0, 50.0).unwrap();
         assert!(!hit.is_group);
         assert_eq!(hit.label, "Obsidian.AppImage");
     }

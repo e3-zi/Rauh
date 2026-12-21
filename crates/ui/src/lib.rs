@@ -126,11 +126,16 @@ pub fn parse_df_output(output: &str) -> Vec<DiskUsage> {
             used_bytes,
             avail_bytes,
         };
-        match by_source.get(source) {
-            Some(existing) if existing.mountpoint.len() <= entry.mountpoint.len() => {}
-            _ => {
-                by_source.insert(source.to_string(), entry);
+        let replace = match by_source.get(source) {
+            None => true,
+            Some(existing) => {
+                entry.mountpoint == "/"
+                    || (existing.mountpoint != "/"
+                        && entry.mountpoint.len() < existing.mountpoint.len())
             }
+        };
+        if replace {
+            by_source.insert(source.to_string(), entry);
         }
     }
 
@@ -316,73 +321,6 @@ fn parse_pacman_qi_packages(
         aur_count,
         cap_children(aur_children, 64),
     )
-}
-
-#[cfg(feature = "gtk")]
-fn render_disk_rows(
-    group_weak: &gtk4::glib::WeakRef<libadwaita::PreferencesGroup>,
-    list_weak: &gtk4::glib::WeakRef<gtk4::ListBox>,
-    disks: &[DiskUsage],
-    updated_at: &str,
-) {
-    use gtk4::prelude::*;
-    use libadwaita as adw;
-    use libadwaita::prelude::*;
-
-    if let Some(g) = group_weak.upgrade() {
-        g.set_description(Some(&format!(
-            "Live partition usage · updated {updated_at} (every 5s)"
-        )));
-    }
-    let Some(list) = list_weak.upgrade() else {
-        return;
-    };
-    while let Some(c) = list.first_child() {
-        list.remove(&c);
-    }
-    if disks.is_empty() {
-        list.append(
-            &adw::ActionRow::builder()
-                .title("No mounted disks detected")
-                .build(),
-        );
-        return;
-    }
-    for d in disks {
-        let frac = (d.used_bytes as f64 / d.total_bytes as f64).clamp(0.0, 1.0);
-        let pct = (frac * 100.0).round() as u32;
-        let row = adw::ActionRow::builder()
-            .title(gtk4::glib::markup_escape_text(&format!(
-                "{} ({})",
-                d.mountpoint, d.source
-            )))
-            .subtitle(gtk4::glib::markup_escape_text(&format!(
-                "{} used · {} free · {} total ({})",
-                format_bytes(d.used_bytes),
-                format_bytes(d.avail_bytes),
-                format_bytes(d.total_bytes),
-                d.fstype
-            )))
-            .build();
-        let bar = gtk4::ProgressBar::builder()
-            .fraction(frac)
-            .width_request(150)
-            .valign(gtk4::Align::Center)
-            .build();
-        let pct_lbl = gtk4::Label::new(Some(&format!("{pct}%")));
-        pct_lbl.add_css_class("numeric");
-        pct_lbl.set_width_chars(4);
-        pct_lbl.set_xalign(1.0);
-        pct_lbl.set_valign(gtk4::Align::Center);
-        if pct >= 90 {
-            pct_lbl.add_css_class("error");
-        } else if pct >= 75 {
-            pct_lbl.add_css_class("warning");
-        }
-        row.add_suffix(&bar);
-        row.add_suffix(&pct_lbl);
-        list.append(&row);
-    }
 }
 
 #[cfg(feature = "gtk")]
@@ -1149,8 +1087,8 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             .application(app)
             .title("Rauh")
             .icon_name("rauh")
-            .default_width(1120)
-            .default_height(720)
+            .default_width(1140)
+            .default_height(820)
             .content(&main_box)
             .build();
 
@@ -1203,61 +1141,56 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         // Shared live chart states
         let chart_disks: Rc<RefCell<Vec<DiskUsage>>> = Rc::new(RefCell::new(Vec::new()));
         let chart_backends: Rc<RefCell<Vec<BackendStorage>>> = Rc::new(RefCell::new(Vec::new()));
-        let sunburst_hovered: Rc<RefCell<Option<charts::SunburstSlice>>> =
-            Rc::new(RefCell::new(None));
+        let disk_targets_cache: Rc<RefCell<Vec<charts::DiskHitTarget>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        let disk_hovered: Rc<RefCell<Option<charts::DiskHitTarget>>> = Rc::new(RefCell::new(None));
         let treemap_rects_cache: Rc<RefCell<Vec<charts::TreemapRect>>> =
             Rc::new(RefCell::new(Vec::new()));
         let treemap_hovered: Rc<RefCell<Option<charts::TreemapRect>>> = Rc::new(RefCell::new(None));
 
-        // 1) Disk Storage — Interactive Sunburst Chart (shown FIRST, auto-refreshed every 5s)
+        // 1) Disk Storage — Donut Gauge Drive Cards + Breakdown Bar (auto-refreshed every 5s)
         let disk_group = adw::PreferencesGroup::builder()
             .title("Disk Storage")
-            .description("Live radial sunburst · hover any ring for details (updates every 5s)")
+            .description("Live partition usage (updates every 5s)")
             .build();
-        let sunburst_area = gtk4::DrawingArea::builder()
-            .content_height(330)
+        let disk_area = gtk4::DrawingArea::builder()
+            .content_height(250)
             .hexpand(true)
             .build();
         {
             let d_ref = chart_disks.clone();
             let b_ref = chart_backends.clone();
-            let h_ref = sunburst_hovered.clone();
-            sunburst_area.set_draw_func(move |_area, cr, w, h| {
+            let tc_ref = disk_targets_cache.clone();
+            let h_ref = disk_hovered.clone();
+            disk_area.set_draw_func(move |_area, cr, w, h| {
                 let dark = adw::StyleManager::default().is_dark();
-                charts::draw_sunburst(
+                let hov = h_ref.borrow().clone();
+                let targets = charts::draw_disk_overview(
                     cr,
                     w as f64,
                     h as f64,
                     dark,
                     &d_ref.borrow(),
                     &b_ref.borrow(),
-                    h_ref.borrow().as_ref(),
+                    hov.as_ref(),
                 );
+                *tc_ref.borrow_mut() = targets;
             });
         }
         {
             let motion = gtk4::EventControllerMotion::new();
-            let area_w = sunburst_area.downgrade();
-            let d_ref = chart_disks.clone();
-            let b_ref = chart_backends.clone();
-            let h_ref = sunburst_hovered.clone();
+            let area_w = disk_area.downgrade();
+            let tc_ref = disk_targets_cache.clone();
+            let h_ref = disk_hovered.clone();
             motion.connect_motion(move |_ctrl, x, y| {
                 let Some(area) = area_w.upgrade() else {
                     return;
                 };
-                let w = area.width() as f64;
-                let h = area.height() as f64;
-                let slices = charts::build_sunburst_slices(&d_ref.borrow(), &b_ref.borrow());
-                let found = charts::hit_test_sunburst(&slices, w, h, x, y).cloned();
+                let found = charts::hit_test_disk_overview(&tc_ref.borrow(), x, y).cloned();
                 let changed = *h_ref.borrow() != found;
                 if changed {
-                    if let Some(s) = &found {
-                        area.set_tooltip_text(Some(&format!(
-                            "{} — {} ({})",
-                            s.label,
-                            format_bytes(s.bytes),
-                            s.detail
-                        )));
+                    if let Some(t) = &found {
+                        area.set_tooltip_text(Some(&t.tooltip));
                     } else {
                         area.set_tooltip_text(None);
                     }
@@ -1265,8 +1198,8 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                     area.queue_draw();
                 }
             });
-            let area_wl = sunburst_area.downgrade();
-            let h_refl = sunburst_hovered.clone();
+            let area_wl = disk_area.downgrade();
+            let h_refl = disk_hovered.clone();
             motion.connect_leave(move |_| {
                 if h_refl.borrow_mut().take().is_some() {
                     if let Some(area) = area_wl.upgrade() {
@@ -1275,30 +1208,19 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                     }
                 }
             });
-            sunburst_area.add_controller(motion);
+            disk_area.add_controller(motion);
         }
-        let sunburst_frame = gtk4::Frame::builder().child(&sunburst_area).build();
-        sunburst_frame.set_margin_bottom(10);
-        disk_group.add(&sunburst_frame);
-
-        let disk_list = gtk4::ListBox::new();
-        disk_list.add_css_class("boxed-list");
-        disk_list.set_selection_mode(gtk4::SelectionMode::None);
-        disk_list.append(
-            &adw::ActionRow::builder()
-                .title("Reading disk usage...")
-                .build(),
-        );
-        disk_group.add(&disk_list);
+        let disk_frame = gtk4::Frame::builder().child(&disk_area).build();
+        disk_group.add(&disk_frame);
         dash_box.append(&disk_group);
 
-        // 2) Storage by Package Manager — Interactive Squarified Treemap (shown SECOND)
+        // 2) Storage by Package Manager — Interactive Squarified Treemap (no redundant list)
         let pkg_storage_group = adw::PreferencesGroup::builder()
             .title("Storage by Package Manager")
             .description("Squarified treemap of AppImage, Snap, Flatpak, APT, Arch/AUR &amp; Web Apps · hover any tile")
             .build();
         let treemap_area = gtk4::DrawingArea::builder()
-            .content_height(340)
+            .content_height(320)
             .hexpand(true)
             .build();
         {
@@ -1307,9 +1229,10 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             let h_ref = treemap_hovered.clone();
             treemap_area.set_draw_func(move |_area, cr, w, h| {
                 let dark = adw::StyleManager::default().is_dark();
-                let rects = charts::build_treemap_rects(&b_ref.borrow(), w as f64, h as f64);
+                let backs = b_ref.borrow();
+                let rects = charts::build_treemap_rects(&backs, w as f64, h as f64);
                 let hov = h_ref.borrow().clone();
-                charts::draw_treemap(cr, w as f64, h as f64, dark, &rects, hov.as_ref());
+                charts::draw_treemap(cr, w as f64, h as f64, dark, &backs, &rects, hov.as_ref());
                 *rc_ref.borrow_mut() = rects;
             });
         }
@@ -1357,18 +1280,7 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             treemap_area.add_controller(motion);
         }
         let treemap_frame = gtk4::Frame::builder().child(&treemap_area).build();
-        treemap_frame.set_margin_bottom(10);
         pkg_storage_group.add(&treemap_frame);
-
-        let pkg_storage_list = gtk4::ListBox::new();
-        pkg_storage_list.add_css_class("boxed-list");
-        pkg_storage_list.set_selection_mode(gtk4::SelectionMode::None);
-        pkg_storage_list.append(
-            &adw::ActionRow::builder()
-                .title("Calculating package storage...")
-                .build(),
-        );
-        pkg_storage_group.add(&pkg_storage_list);
         dash_box.append(&pkg_storage_group);
 
         // 3) Detected Package Backends
@@ -2096,14 +2008,12 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         let status_weak = search_status.downgrade();
         let repos_weak = repos_list.downgrade();
         let disk_group_weak = disk_group.downgrade();
-        let disk_list_weak = disk_list.downgrade();
         let pkg_storage_group_weak = pkg_storage_group.downgrade();
-        let pkg_storage_list_weak = pkg_storage_list.downgrade();
-        let sunburst_area_weak = sunburst_area.downgrade();
+        let disk_area_weak = disk_area.downgrade();
         let treemap_area_weak = treemap_area.downgrade();
         let chart_disks_poll = chart_disks.clone();
         let chart_backends_poll = chart_backends.clone();
-        let sunburst_hov_poll = sunburst_hovered.clone();
+        let disk_hov_poll = disk_hovered.clone();
         let treemap_hov_poll = treemap_hovered.clone();
         let stats_weak = stats_label.downgrade();
         let installed_count = Rc::new(RefCell::new(0usize));
@@ -2422,42 +2332,32 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                         }
                     }
                     UiEvent::Disks(disks, updated_at) => {
-                        *chart_disks_poll.borrow_mut() = disks.clone();
-                        *sunburst_hov_poll.borrow_mut() = None;
-                        if let Some(area) = sunburst_area_weak.upgrade() {
+                        *chart_disks_poll.borrow_mut() = disks;
+                        *disk_hov_poll.borrow_mut() = None;
+                        if let Some(g) = disk_group_weak.upgrade() {
+                            g.set_description(Some(&format!(
+                                "Live partition usage · updated {updated_at} (every 5s)"
+                            )));
+                        }
+                        if let Some(area) = disk_area_weak.upgrade() {
                             area.queue_draw();
                         }
-                        render_disk_rows(&disk_group_weak, &disk_list_weak, &disks, &updated_at);
                     }
                     UiEvent::Storage(snap) => {
-                        *chart_disks_poll.borrow_mut() = snap.disks.clone();
-                        *chart_backends_poll.borrow_mut() = snap.backends.clone();
-                        *sunburst_hov_poll.borrow_mut() = None;
-                        *treemap_hov_poll.borrow_mut() = None;
-                        if let Some(area) = sunburst_area_weak.upgrade() {
-                            area.queue_draw();
-                        }
-                        if let Some(area) = treemap_area_weak.upgrade() {
-                            area.queue_draw();
-                        }
-                        render_disk_rows(
-                            &disk_group_weak,
-                            &disk_list_weak,
-                            &snap.disks,
-                            &snap.updated_at,
-                        );
-
                         let total_pkg_bytes: u64 = snap
                             .backends
                             .iter()
                             .fold(0u64, |acc, b| acc.saturating_add(b.bytes));
-                        let max_pkg_bytes: u64 = snap
-                            .backends
-                            .iter()
-                            .map(|b| b.bytes)
-                            .max()
-                            .unwrap_or(0)
-                            .max(1);
+                        *chart_disks_poll.borrow_mut() = snap.disks;
+                        *chart_backends_poll.borrow_mut() = snap.backends;
+                        *disk_hov_poll.borrow_mut() = None;
+                        *treemap_hov_poll.borrow_mut() = None;
+                        if let Some(g) = disk_group_weak.upgrade() {
+                            g.set_description(Some(&format!(
+                                "Live partition usage · updated {} (every 5s)",
+                                snap.updated_at
+                            )));
+                        }
                         if let Some(g) = pkg_storage_group_weak.upgrade() {
                             g.set_description(Some(&format!(
                                 "Total tracked: {} · updated {} (every 15s)",
@@ -2465,52 +2365,11 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                                 snap.updated_at
                             )));
                         }
-                        if let Some(list) = pkg_storage_list_weak.upgrade() {
-                            while let Some(c) = list.first_child() {
-                                list.remove(&c);
-                            }
-                            for b in &snap.backends {
-                                let frac = if b.bytes == 0 {
-                                    0.0
-                                } else {
-                                    (b.bytes as f64 / max_pkg_bytes as f64).clamp(0.0, 1.0)
-                                };
-                                let share = if total_pkg_bytes > 0 && b.bytes > 0 {
-                                    format!(
-                                        " ({:.1}%)",
-                                        (b.bytes as f64 / total_pkg_bytes as f64) * 100.0
-                                    )
-                                } else {
-                                    String::new()
-                                };
-                                let row = adw::ActionRow::builder()
-                                    .title(gtk4::glib::markup_escape_text(&b.name))
-                                    .subtitle(gtk4::glib::markup_escape_text(&format!(
-                                        "{}{share}",
-                                        b.detail
-                                    )))
-                                    .build();
-                                let bar = gtk4::ProgressBar::builder()
-                                    .fraction(frac)
-                                    .width_request(150)
-                                    .valign(gtk4::Align::Center)
-                                    .build();
-                                let size_lbl = gtk4::Label::new(Some(&if b.available {
-                                    format_bytes(b.bytes)
-                                } else {
-                                    "—".to_string()
-                                }));
-                                size_lbl.add_css_class("numeric");
-                                size_lbl.set_width_chars(10);
-                                size_lbl.set_xalign(1.0);
-                                size_lbl.set_valign(gtk4::Align::Center);
-                                if !b.available {
-                                    size_lbl.add_css_class("dim-label");
-                                }
-                                row.add_suffix(&bar);
-                                row.add_suffix(&size_lbl);
-                                list.append(&row);
-                            }
+                        if let Some(area) = disk_area_weak.upgrade() {
+                            area.queue_draw();
+                        }
+                        if let Some(area) = treemap_area_weak.upgrade() {
+                            area.queue_draw();
                         }
                     }
                     UiEvent::Repos(repos) => {
@@ -2532,10 +2391,54 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             gtk4::glib::ControlFlow::Continue
         });
 
-        let sidebar = gtk4::StackSidebar::builder()
-            .stack(&stack)
-            .width_request(190)
+        let nav_items: &[(&str, &str, &str)] = &[
+            ("dashboard", "Dashboard", "go-home-symbolic"),
+            ("discover", "Discover", "system-search-symbolic"),
+            ("installed", "Installed", "package-x-generic-symbolic"),
+            ("updates", "Updates", "software-update-available-symbolic"),
+            ("history", "History", "document-open-recent-symbolic"),
+            ("repos", "Repositories", "network-server-symbolic"),
+            ("settings", "Settings", "emblem-system-symbolic"),
+        ];
+        let sidebar = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::Single)
+            .width_request(200)
             .build();
+        sidebar.add_css_class("navigation-sidebar");
+        for (_id, label, icon_name) in nav_items {
+            let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+            row_box.set_margin_top(6);
+            row_box.set_margin_bottom(6);
+            row_box.set_margin_start(8);
+            row_box.set_margin_end(8);
+            let icon = gtk4::Image::builder()
+                .icon_name(*icon_name)
+                .pixel_size(16)
+                .build();
+            let lbl = gtk4::Label::new(Some(label));
+            lbl.set_halign(gtk4::Align::Start);
+            row_box.append(&icon);
+            row_box.append(&lbl);
+            let row = gtk4::ListBoxRow::builder().child(&row_box).build();
+            sidebar.append(&row);
+        }
+        {
+            let stack_nav = stack.clone();
+            let page_ids: Vec<&'static str> = nav_items.iter().map(|(id, _, _)| *id).collect();
+            sidebar.connect_row_selected(move |_lb, row| {
+                if let Some(r) = row {
+                    let idx = r.index();
+                    if idx >= 0 {
+                        if let Some(page) = page_ids.get(idx as usize) {
+                            stack_nav.set_visible_child_name(page);
+                        }
+                    }
+                }
+            });
+        }
+        if let Some(first_row) = sidebar.row_at_index(0) {
+            sidebar.select_row(Some(&first_row));
+        }
 
         let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         content.append(&sidebar);
