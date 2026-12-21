@@ -1,0 +1,14 @@
+[package]
+name = "bauh-package-flatpak"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+bauh-core.workspace = true
+bauh-domain.workspace = true
+bauh-metadata.workspace = true
+bauh-package-manager.workspace = true

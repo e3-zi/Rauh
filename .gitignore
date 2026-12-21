@@ -1,0 +1,11 @@
+/target/
+/dist/
+*.AppImage
+*.part
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.env
+.DS_Store
+*~

@@ -1,0 +1,8 @@
+[package]
+name = "bauh-system-integration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bauh-core.workspace = true

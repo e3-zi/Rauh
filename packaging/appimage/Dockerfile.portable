@@ -1,0 +1,28 @@
+# Portable AppImage builder targeting Ubuntu 22.04 (glibc 2.35)
+# Produces an AppImage compatible with Ubuntu 22.04+, Debian 12+, Linux Mint 21+,
+# Arch Linux, Manjaro, Fedora 36+, openSUSE Leap/Tumbleweed, and newer distros.
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    curl \
+    file \
+    libadwaita-1-dev \
+    libgtk-4-dev \
+    librsvg2-bin \
+    libssl-dev \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+WORKDIR /src
+COPY . .
+
+ENV BUNDLE_LIBS=1
+ENV CARGO_OFFLINE=""
+CMD ["bash", "packaging/appimage/build.sh"]
