@@ -89,7 +89,7 @@ cat > "$APPDIR/usr/share/metainfo/io.github.rauh.Rauh.metainfo.xml" << 'EOF'
   <summary>Fast, secure, pure-Rust Linux package manager</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>Zlib</project_license>
-  <url type="homepage">https://github.com/your-org/rauh</url>
+  <url type="homepage">https://github.com/e3-zi/Rauh</url>
   <developer id="io.github.rauh">
     <name>Rauh Contributors</name>
   </developer>

@@ -745,7 +745,7 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         update_group.add(&ver_row);
 
         let url_entry = gtk4::Entry::builder()
-            .text("https://api.github.com/repos/your-org/rauh/releases/latest")
+            .text("https://api.github.com/repos/e3-zi/Rauh/releases/latest")
             .hexpand(true)
             .valign(gtk4::Align::Center)
             .build();
@@ -868,7 +868,7 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                         .and_then(|arr| {
                             arr.iter().find(|item| {
                                 let name = item.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                                name.contains("AppImage") && name.contains("x86_64")
+                                name.ends_with(".AppImage") && name.contains("x86_64")
                             })
                         })
                         .and_then(|item| item.get("browser_download_url"))
