@@ -719,6 +719,48 @@ fn load_app_logo_texture() -> Option<gtk4::gdk::Texture> {
 }
 
 #[cfg(feature = "gtk")]
+struct InstalledItem {
+    id: String,
+    name: String,
+    backend: bauh_domain::BackendKind,
+    subtitle: String,
+    search_blob: String,
+    icon_name: Option<String>,
+    icon_path: Option<String>,
+}
+
+#[cfg(feature = "gtk")]
+fn resolve_package_icon(
+    theme: Option<&gtk4::IconTheme>,
+    p: &bauh_domain::Package,
+) -> (Option<String>, Option<String>) {
+    if let Some(ref icon) = p.icon_path {
+        let trimmed = icon.trim();
+        if !trimmed.is_empty() {
+            if trimmed.starts_with('/') && std::path::Path::new(trimmed).exists() {
+                return (None, Some(trimmed.to_string()));
+            }
+            if theme.is_some_and(|t| t.has_icon(trimmed)) {
+                return (Some(trimmed.to_string()), None);
+            }
+        }
+    }
+    if let Some(t) = theme {
+        if !p.id.is_empty() && t.has_icon(&p.id) {
+            return (Some(p.id.clone()), None);
+        }
+        if !p.name.is_empty() && t.has_icon(&p.name) {
+            return (Some(p.name.clone()), None);
+        }
+        let lower_name = p.name.to_lowercase();
+        if !lower_name.is_empty() && lower_name != p.name && t.has_icon(&lower_name) {
+            return (Some(lower_name), None);
+        }
+    }
+    (None, None)
+}
+
+#[cfg(feature = "gtk")]
 fn detect_os_pretty_name() -> String {
     if let Ok(val) = std::env::var("RAUH_DETECTED_OS_PRETTY") {
         let trimmed = val.trim();
@@ -1630,13 +1672,204 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         installed_backend_filter.set_selected(0);
         installed_filter_row.append(&installed_search);
         installed_filter_row.append(&installed_backend_filter);
-        let installed_list = gtk4::ListBox::new();
-        installed_list.add_css_class("boxed-list");
+
+        let installed_status_lbl = gtk4::Label::new(Some("Loading installed packages..."));
+        installed_status_lbl.set_halign(gtk4::Align::Start);
+        installed_status_lbl.add_css_class("caption");
+        installed_status_lbl.add_css_class("dim-label");
+
+        let installed_store = gtk4::gio::ListStore::new::<gtk4::glib::BoxedAnyObject>();
+        let installed_filter_state: Rc<RefCell<(String, Option<bauh_domain::BackendKind>)>> =
+            Rc::new(RefCell::new((String::new(), None)));
+        let installed_filter = {
+            let st = installed_filter_state.clone();
+            gtk4::CustomFilter::new(move |obj| {
+                let Ok(boxed) = obj.downcast_ref::<gtk4::glib::BoxedAnyObject>().ok_or(()) else {
+                    return false;
+                };
+                let item = boxed.borrow::<InstalledItem>();
+                let (ref q, target_backend) = *st.borrow();
+                if let Some(tb) = target_backend {
+                    if item.backend != tb {
+                        return false;
+                    }
+                }
+                if q.is_empty() {
+                    return true;
+                }
+                item.search_blob.contains(q.as_str())
+            })
+        };
+        let installed_filter_model = gtk4::FilterListModel::new(
+            Some(installed_store.clone()),
+            Some(installed_filter.clone()),
+        );
+        let installed_selection = gtk4::NoSelection::new(Some(installed_filter_model.clone()));
+
+        let installed_factory = gtk4::SignalListItemFactory::new();
+        let orch_fac = ctx.orchestrator.clone();
+        let db_fac = ctx.database.clone();
+        let rt_fac = ctx.runtime.clone();
+        let win_weak_fac = window.downgrade();
+        let refresh_holder: Rc<RefCell<Option<Arc<dyn Fn() + Send + Sync>>>> =
+            Rc::new(RefCell::new(None));
+        let refresh_holder_fac = refresh_holder.clone();
+
+        installed_factory.connect_setup(move |_fac, list_item| {
+            let Some(li) = list_item.downcast_ref::<gtk4::ListItem>() else {
+                return;
+            };
+            let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+            row_box.set_margin_top(6);
+            row_box.set_margin_bottom(6);
+            row_box.set_margin_start(12);
+            row_box.set_margin_end(12);
+
+            let icon = gtk4::Image::builder()
+                .pixel_size(32)
+                .valign(gtk4::Align::Center)
+                .build();
+            let text_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+            text_box.set_hexpand(true);
+            text_box.set_valign(gtk4::Align::Center);
+
+            let title_lbl = gtk4::Label::builder()
+                .halign(gtk4::Align::Start)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .build();
+            title_lbl.add_css_class("heading");
+            let sub_lbl = gtk4::Label::builder()
+                .halign(gtk4::Align::Start)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .build();
+            sub_lbl.add_css_class("caption");
+            sub_lbl.add_css_class("dim-label");
+
+            text_box.append(&title_lbl);
+            text_box.append(&sub_lbl);
+
+            let btn = gtk4::Button::with_label("Remove");
+            btn.set_valign(gtk4::Align::Center);
+
+            let target: Rc<RefCell<Option<(bauh_domain::BackendKind, String)>>> =
+                Rc::new(RefCell::new(None));
+            let target_btn = target.clone();
+            let orch = orch_fac.clone();
+            let db = db_fac.clone();
+            let rt = rt_fac.clone();
+            let ww = win_weak_fac.clone();
+            let rh = refresh_holder_fac.clone();
+            btn.connect_clicked(move |_| {
+                let Some((backend, pid)) = target_btn.borrow().clone() else {
+                    return;
+                };
+                let Some(w) = ww.upgrade() else {
+                    return;
+                };
+                let Some(mgr) = orch.manager_for(backend) else {
+                    eprintln!("No manager registered for backend {:?}", backend);
+                    return;
+                };
+                let on_done: Arc<dyn Fn() + Send + Sync> = rh
+                    .borrow()
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(|| {}));
+                match mgr.plan_uninstall(&pid, false) {
+                    Ok(plan) => {
+                        show_plan_dialog(
+                            &w,
+                            "Confirm Uninstall",
+                            plan,
+                            orch.clone(),
+                            db.clone(),
+                            rt.clone(),
+                            on_done,
+                        );
+                    }
+                    Err(e) => {
+                        let err_win = gtk4::Window::builder()
+                            .transient_for(&w)
+                            .modal(true)
+                            .title("Cannot Uninstall Package")
+                            .default_width(420)
+                            .build();
+                        let bx = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+                        bx.set_margin_top(16);
+                        bx.set_margin_bottom(16);
+                        bx.set_margin_start(16);
+                        bx.set_margin_end(16);
+                        bx.append(&gtk4::Label::new(Some(&e.to_string())));
+                        let ok = gtk4::Button::with_label("OK");
+                        let ew = err_win.clone();
+                        ok.connect_clicked(move |_| ew.close());
+                        bx.append(&ok);
+                        err_win.set_child(Some(&bx));
+                        err_win.present();
+                    }
+                }
+            });
+
+            row_box.append(&icon);
+            row_box.append(&text_box);
+            row_box.append(&btn);
+
+            unsafe {
+                row_box.set_data("rauh-icon", icon);
+                row_box.set_data("rauh-title", title_lbl);
+                row_box.set_data("rauh-sub", sub_lbl);
+                row_box.set_data("rauh-target", target);
+            }
+            li.set_child(Some(&row_box));
+        });
+
+        installed_factory.connect_bind(move |_fac, list_item| {
+            let Some(li) = list_item.downcast_ref::<gtk4::ListItem>() else {
+                return;
+            };
+            let Some(obj) = li.item().and_downcast::<gtk4::glib::BoxedAnyObject>() else {
+                return;
+            };
+            let Some(row_box) = li.child().and_downcast::<gtk4::Box>() else {
+                return;
+            };
+            let item = obj.borrow::<InstalledItem>();
+            unsafe {
+                if let Some(icon) = row_box.data::<gtk4::Image>("rauh-icon") {
+                    let icon = icon.as_ref();
+                    if let Some(ref path) = item.icon_path {
+                        icon.remove_css_class("dim-label");
+                        icon.set_from_file(Some(path));
+                        icon.set_tooltip_text(None);
+                    } else if let Some(ref name) = item.icon_name {
+                        icon.remove_css_class("dim-label");
+                        icon.set_icon_name(Some(name));
+                        icon.set_tooltip_text(None);
+                    } else {
+                        icon.add_css_class("dim-label");
+                        icon.set_icon_name(Some("package-x-generic-symbolic"));
+                        icon.set_tooltip_text(Some("System / no app icon"));
+                    }
+                }
+                if let Some(lbl) = row_box.data::<gtk4::Label>("rauh-title") {
+                    lbl.as_ref().set_text(&item.name);
+                }
+                if let Some(lbl) = row_box.data::<gtk4::Label>("rauh-sub") {
+                    lbl.as_ref().set_text(&item.subtitle);
+                }
+                if let Some(tgt) = row_box.data::<Rc<RefCell<Option<(bauh_domain::BackendKind, String)>>>>("rauh-target") {
+                    *tgt.as_ref().borrow_mut() = Some((item.backend, item.id.clone()));
+                }
+            }
+        });
+
+        let installed_list = gtk4::ListView::new(Some(installed_selection), Some(installed_factory));
+        installed_list.add_css_class("card");
         let installed_scroll = gtk4::ScrolledWindow::builder()
             .vexpand(true)
             .child(&installed_list)
             .build();
         installed_box.append(&installed_filter_row);
+        installed_box.append(&installed_status_lbl);
         installed_box.append(&installed_scroll);
         stack.add_titled(&installed_box, Some("installed"), "Installed");
 
@@ -2229,12 +2462,16 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             });
         });
 
+        *refresh_holder.borrow_mut() = Some(refresh_all.clone());
         let orch_ui = ctx.orchestrator.clone();
         let db_ui = ctx.database.clone();
         let rt_ui = ctx.runtime.clone();
         let win_weak = window.downgrade();
-        let installed_weak = installed_list.downgrade();
-        let installed_search_weak = installed_search.downgrade();
+        let installed_status_weak = installed_status_lbl.downgrade();
+        let installed_store_poll = installed_store.clone();
+        let installed_filter_model_ref = installed_filter_model.clone();
+        let installed_filter_state_ref = installed_filter_state.clone();
+        let installed_filter_ref = installed_filter.clone();
         let updates_weak = updates_list.downgrade();
         let search_weak = search_results.downgrade();
         let spinner_weak = search_spinner.downgrade();
@@ -2251,153 +2488,62 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         let stats_weak = stats_label.downgrade();
         let installed_count = Rc::new(RefCell::new(0usize));
         let updates_count = Rc::new(RefCell::new(0usize));
-        let installed_all: Rc<RefCell<Vec<bauh_domain::Package>>> =
-            Rc::new(RefCell::new(Vec::new()));
 
-        let installed_filter_weak = installed_backend_filter.downgrade();
-        let render_installed = {
-            let installed_all = installed_all.clone();
-            let installed_weak = installed_weak.clone();
-            let installed_filter_weak = installed_filter_weak.clone();
-            let orch_ui = orch_ui.clone();
-            let db_ui = db_ui.clone();
-            let rt_ui = rt_ui.clone();
-            let win_weak = win_weak.clone();
-            let refresh_all = refresh_all.clone();
-            Rc::new(move |query: &str| {
-                let Some(list) = installed_weak.upgrade() else {
+        let update_installed_status = {
+            let st_w = installed_status_weak.clone();
+            let fm = installed_filter_model_ref.clone();
+            let total = installed_count.clone();
+            Rc::new(move || {
+                let Some(lbl) = st_w.upgrade() else {
                     return;
                 };
-                while let Some(c) = list.first_child() {
-                    list.remove(&c);
-                }
-                let selected_backend: Option<bauh_domain::BackendKind> = installed_filter_weak
-                    .upgrade()
-                    .and_then(|dd| match dd.selected() {
-                        1 => Some(bauh_domain::BackendKind::Arch),
-                        2 => Some(bauh_domain::BackendKind::Aur),
-                        3 => Some(bauh_domain::BackendKind::Apt),
-                        4 => Some(bauh_domain::BackendKind::Dnf),
-                        5 => Some(bauh_domain::BackendKind::Zypper),
-                        6 => Some(bauh_domain::BackendKind::Flatpak),
-                        7 => Some(bauh_domain::BackendKind::Snap),
-                        8 => Some(bauh_domain::BackendKind::AppImage),
-                        9 => Some(bauh_domain::BackendKind::Web),
-                        _ => None,
-                    });
-                let q = query.trim().to_lowercase();
-                let all = installed_all.borrow();
-                let mut shown = 0usize;
-                for p in all.iter() {
-                    if let Some(target_backend) = selected_backend {
-                        if p.backend != target_backend {
-                            continue;
-                        }
-                    }
-                    if !q.is_empty()
-                        && !p.matches_query(&q)
-                        && !p.backend.display_name().to_lowercase().contains(&q)
-                    {
-                        continue;
-                    }
-                    let subtitle = gtk4::glib::markup_escape_text(&format!(
-                        "[{}] {} — {}",
-                        p.backend.display_name(),
-                        p.version.as_deref().unwrap_or("?"),
-                        p.description.as_deref().unwrap_or("")
-                    ));
-                    let row = adw::ActionRow::builder()
-                        .title(gtk4::glib::markup_escape_text(&p.name))
-                        .subtitle(subtitle)
-                        .build();
-                    let btn = gtk4::Button::with_label("Remove");
-                    btn.set_valign(gtk4::Align::Center);
-                    let orch = orch_ui.clone();
-                    let db = db_ui.clone();
-                    let rt = rt_ui.clone();
-                    let ww = win_weak.clone();
-                    let backend = p.backend;
-                    let pid = p.id.clone();
-                    let on_done = refresh_all.clone();
-                    btn.connect_clicked(move |_| {
-                        let Some(w) = ww.upgrade() else {
-                            return;
-                        };
-                        let Some(mgr) = orch.manager_for(backend) else {
-                            eprintln!("No manager registered for backend {:?}", backend);
-                            return;
-                        };
-                        match mgr.plan_uninstall(&pid, false) {
-                            Ok(plan) => {
-                                show_plan_dialog(
-                                    &w,
-                                    "Confirm Uninstall",
-                                    plan,
-                                    orch.clone(),
-                                    db.clone(),
-                                    rt.clone(),
-                                    on_done.clone(),
-                                );
-                            }
-                            Err(e) => {
-                                let err_win = gtk4::Window::builder()
-                                    .transient_for(&w)
-                                    .modal(true)
-                                    .title("Cannot Uninstall Package")
-                                    .default_width(420)
-                                    .build();
-                                let bx = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-                                bx.set_margin_top(16);
-                                bx.set_margin_bottom(16);
-                                bx.set_margin_start(16);
-                                bx.set_margin_end(16);
-                                bx.append(&gtk4::Label::new(Some(&e.to_string())));
-                                let ok = gtk4::Button::with_label("OK");
-                                let ew = err_win.clone();
-                                ok.connect_clicked(move |_| ew.close());
-                                bx.append(&ok);
-                                err_win.set_child(Some(&bx));
-                                err_win.present();
-                            }
-                        }
-                    });
-                    row.add_suffix(&btn);
-                    list.append(&row);
-                    shown += 1;
-                    if shown >= 250 {
-                        break;
-                    }
-                }
-                if shown == 0 {
-                    let msg = if all.is_empty() {
-                        "Loading installed packages..."
-                    } else {
-                        "No installed packages match your search."
-                    };
-                    list.append(&adw::ActionRow::builder().title(msg).build());
+                let t = *total.borrow();
+                let n = fm.n_items();
+                if t == 0 {
+                    lbl.set_text("Loading installed packages...");
+                } else if n == 0 {
+                    lbl.set_text("No installed packages match your search.");
+                } else if (n as usize) == t {
+                    lbl.set_text(&format!("{t} installed package(s)"));
+                } else {
+                    lbl.set_text(&format!("Showing {n} of {t} installed package(s)"));
                 }
             })
         };
 
         {
-            let render_fn = render_installed.clone();
+            let fs = installed_filter_state_ref.clone();
+            let flt = installed_filter_ref.clone();
+            let upd = update_installed_status.clone();
             installed_search.connect_search_changed(move |entry| {
-                render_fn(&entry.text());
+                fs.borrow_mut().0 = entry.text().trim().to_lowercase();
+                flt.changed(gtk4::FilterChange::Different);
+                upd();
             });
         }
         {
-            let render_fn = render_installed.clone();
-            let search_w = installed_search.downgrade();
-            installed_backend_filter.connect_selected_notify(move |_| {
-                let q = search_w
-                    .upgrade()
-                    .map(|e| e.text().to_string())
-                    .unwrap_or_default();
-                render_fn(&q);
+            let fs = installed_filter_state_ref.clone();
+            let flt = installed_filter_ref.clone();
+            let upd = update_installed_status.clone();
+            installed_backend_filter.connect_selected_notify(move |dd| {
+                fs.borrow_mut().1 = match dd.selected() {
+                    1 => Some(bauh_domain::BackendKind::Arch),
+                    2 => Some(bauh_domain::BackendKind::Aur),
+                    3 => Some(bauh_domain::BackendKind::Apt),
+                    4 => Some(bauh_domain::BackendKind::Dnf),
+                    5 => Some(bauh_domain::BackendKind::Zypper),
+                    6 => Some(bauh_domain::BackendKind::Flatpak),
+                    7 => Some(bauh_domain::BackendKind::Snap),
+                    8 => Some(bauh_domain::BackendKind::AppImage),
+                    9 => Some(bauh_domain::BackendKind::Web),
+                    _ => None,
+                };
+                flt.changed(gtk4::FilterChange::Different);
+                upd();
             });
         }
 
-        let render_installed_poll = render_installed.clone();
+        let update_installed_status_poll = update_installed_status.clone();
         let refresh_all_poll = refresh_all.clone();
         let gi_poll = got_installed.clone();
         let gu_poll = got_updates.clone();
@@ -2435,7 +2581,40 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                         }
 
                         *installed_count.borrow_mut() = pkgs.len();
-                        *installed_all.borrow_mut() = pkgs;
+                        let display_theme =
+                            gtk4::gdk::Display::default().map(|d| gtk4::IconTheme::for_display(&d));
+                        let store_items: Vec<gtk4::glib::BoxedAnyObject> = pkgs
+                            .into_iter()
+                            .map(|p| {
+                                let (icon_name, icon_path) =
+                                    resolve_package_icon(display_theme.as_ref(), &p);
+                                let backend_name = p.backend.display_name();
+                                let ver = p.version.as_deref().unwrap_or("?");
+                                let desc = p.description.as_deref().unwrap_or("");
+                                let subtitle = format!("[{backend_name}] {ver} — {desc}");
+                                let search_blob = format!(
+                                    "{} {} {} {}",
+                                    p.name.to_lowercase(),
+                                    p.id.to_lowercase(),
+                                    desc.to_lowercase(),
+                                    backend_name.to_lowercase()
+                                );
+                                gtk4::glib::BoxedAnyObject::new(InstalledItem {
+                                    id: p.id,
+                                    name: p.name,
+                                    backend: p.backend,
+                                    subtitle,
+                                    search_blob,
+                                    icon_name,
+                                    icon_path,
+                                })
+                            })
+                            .collect();
+                        installed_store_poll.splice(
+                            0,
+                            installed_store_poll.n_items(),
+                            &store_items,
+                        );
                         if let Some(s) = stats_weak.upgrade() {
                             s.set_text(&format!(
                                 "{} installed packages · {} updates available",
@@ -2443,11 +2622,7 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                                 *updates_count.borrow()
                             ));
                         }
-                        let q = installed_search_weak
-                            .upgrade()
-                            .map(|e| e.text().to_string())
-                            .unwrap_or_default();
-                        render_installed_poll(&q);
+                        update_installed_status_poll();
                         if !gi_poll.replace(true) {
                             splash_upd_poll(&format!("Loaded {pkg_len} installed packages"));
                         }

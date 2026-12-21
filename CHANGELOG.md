@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 (2026-12-21)
+
+- **Virtualized `Installed` list (`gtk4::ListView`)**: replaced the `gtk4::ListBox` that destroyed and rebuilt up to 250 `adw::ActionRow` widgets on every keystroke with `gio::ListStore` + `gtk4::CustomFilter` + `gtk4::FilterListModel` + `gtk4::SignalListItemFactory`. Typing in the search bar is now smooth and allocation-free using a pre-lowercased `search_blob`.
+- **App icons & system placeholder in `Installed`**: each row now shows a 32×32 application icon resolved from `icon_path`, package ID, or package name, falling back to a subtle `package-x-generic-symbolic` placeholder (`dim-label`, tooltip `"System / no app icon"`) for CLI/system packages without an icon.
+- Added a live match counter above the `Installed` list (e.g. `Showing 12 of 1727 installed package(s)`).
+
 ## 0.2.0 (2026-12-21)
 
 - **Cross-distro AppImage icon fix (Manjaro / Arch / Fedora / openSUSE)**: bundled `gdk-pixbuf` SVG/PNG loaders (`libpixbufloader-*.so` and transitive deps such as `librsvg`) plus a relocatable `loaders.cache.in` rewritten at launch by `AppRun`. Previously, the Ubuntu 22.04 `libgdk_pixbuf-2.0.so.0` hardcoded `/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache`, causing non-embedded SVG icons (`go-home-symbolic`, `package-x-generic-symbolic`, `software-update-available-symbolic`) to fail on non-Debian distros.
