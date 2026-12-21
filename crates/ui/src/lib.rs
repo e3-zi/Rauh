@@ -1,9 +1,17 @@
+pub mod charts;
+
 use bauh_core::{AppConfig, AppPaths};
 use bauh_database::Database;
 use bauh_package_manager::ManagerOrchestrator;
 use std::sync::Arc;
 
 const RELEASE_API_URL: &str = "https://api.github.com/repos/e3-zi/Rauh/releases/latest";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageChild {
+    pub name: String,
+    pub bytes: u64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskUsage {
@@ -21,6 +29,7 @@ pub struct BackendStorage {
     pub bytes: u64,
     pub detail: String,
     pub available: bool,
+    pub children: Vec<StorageChild>,
 }
 
 #[derive(Debug, Clone)]
@@ -152,6 +161,56 @@ pub fn parse_dpkg_total_bytes(output: &str) -> (u64, usize) {
     (total_kib.saturating_mul(1024), count)
 }
 
+#[cfg(feature = "gtk")]
+fn cap_children(mut items: Vec<StorageChild>, limit: usize) -> Vec<StorageChild> {
+    items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
+    if items.len() <= limit {
+        return items;
+    }
+    let rest: Vec<StorageChild> = items.split_off(limit);
+    let rest_count = rest.len();
+    let rest_bytes = rest.iter().fold(0u64, |acc, c| acc.saturating_add(c.bytes));
+    if rest_bytes > 0 {
+        items.push(StorageChild {
+            name: format!("Other ({rest_count})"),
+            bytes: rest_bytes,
+        });
+    }
+    items
+}
+
+#[cfg(feature = "gtk")]
+fn parse_dpkg_packages(output: &str) -> (u64, usize, Vec<StorageChild>) {
+    let mut total_kib: u64 = 0;
+    let mut count: usize = 0;
+    let mut children = Vec::new();
+    for line in output.lines() {
+        let mut fields = line.splitn(3, '\t');
+        let Some(pkg) = fields.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let status = fields.next().unwrap_or("");
+        if !status.contains("install ok installed") {
+            continue;
+        }
+        count += 1;
+        if let Some(Ok(kib)) = fields.next().map(|s| s.trim().parse::<u64>()) {
+            total_kib = total_kib.saturating_add(kib);
+            if kib > 0 {
+                children.push(StorageChild {
+                    name: pkg.to_string(),
+                    bytes: kib.saturating_mul(1024),
+                });
+            }
+        }
+    }
+    (
+        total_kib.saturating_mul(1024),
+        count,
+        cap_children(children, 64),
+    )
+}
+
 fn parse_size_unit_bytes(raw: &str) -> Option<u64> {
     let mut parts = raw.split_whitespace();
     let num: f64 = parts.next()?.replace(',', ".").parse().ok()?;
@@ -200,6 +259,63 @@ pub fn parse_pacman_qi_sizes(
         }
     }
     (arch_bytes, arch_count, aur_bytes, aur_count)
+}
+
+#[cfg(feature = "gtk")]
+fn parse_pacman_qi_packages(
+    output: &str,
+    foreign: &std::collections::HashSet<String>,
+) -> (u64, usize, Vec<StorageChild>, u64, usize, Vec<StorageChild>) {
+    let mut arch_bytes: u64 = 0;
+    let mut arch_count: usize = 0;
+    let mut arch_children = Vec::new();
+    let mut aur_bytes: u64 = 0;
+    let mut aur_count: usize = 0;
+    let mut aur_children = Vec::new();
+    let mut cur_name: Option<&str> = None;
+
+    for line in output.lines() {
+        if let Some((k_raw, v_raw)) = line.split_once(':') {
+            let k = k_raw.trim();
+            let v = v_raw.trim();
+            if k == "Name" {
+                cur_name = Some(v);
+                if foreign.contains(v) {
+                    aur_count += 1;
+                } else {
+                    arch_count += 1;
+                }
+            } else if k == "Installed Size" {
+                if let (Some(name), Some(bytes)) = (cur_name, parse_size_unit_bytes(v)) {
+                    if foreign.contains(name) {
+                        aur_bytes = aur_bytes.saturating_add(bytes);
+                        if bytes > 0 {
+                            aur_children.push(StorageChild {
+                                name: name.to_string(),
+                                bytes,
+                            });
+                        }
+                    } else {
+                        arch_bytes = arch_bytes.saturating_add(bytes);
+                        if bytes > 0 {
+                            arch_children.push(StorageChild {
+                                name: name.to_string(),
+                                bytes,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (
+        arch_bytes,
+        arch_count,
+        cap_children(arch_children, 64),
+        aur_bytes,
+        aur_count,
+        cap_children(aur_children, 64),
+    )
 }
 
 #[cfg(feature = "gtk")]
@@ -323,6 +439,7 @@ fn collect_backend_storage(paths: &AppPaths) -> Vec<BackendStorage> {
     let mut seen_appimages = std::collections::HashSet::new();
     let mut appimage_bytes: u64 = 0;
     let mut appimage_count: usize = 0;
+    let mut appimage_children = Vec::new();
     let mut scan_dirs = vec![paths.appimage_dir.clone()];
     if let Some(h) = &home {
         scan_dirs.push(h.join("AppImages"));
@@ -349,8 +466,17 @@ fn collect_backend_storage(paths: &AppPaths) -> Vec<BackendStorage> {
             let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
             if seen_appimages.insert(canon) {
                 if let Ok(meta) = std::fs::metadata(&path) {
-                    appimage_bytes = appimage_bytes.saturating_add(meta.len());
+                    let len = meta.len();
+                    appimage_bytes = appimage_bytes.saturating_add(len);
                     appimage_count += 1;
+                    let name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("appimage")
+                        .to_string();
+                    if len > 0 {
+                        appimage_children.push(StorageChild { name, bytes: len });
+                    }
                 }
             }
         }
@@ -360,16 +486,36 @@ fn collect_backend_storage(paths: &AppPaths) -> Vec<BackendStorage> {
         bytes: appimage_bytes,
         detail: format!("{appimage_count} file(s)"),
         available: true,
+        children: cap_children(appimage_children, 64),
     });
 
     // Snap: measure /var/lib/snapd/snaps (actual .snap archives, avoids double-counting /snap mounts)
     let snap_dir = std::path::Path::new("/var/lib/snapd/snaps");
     let snap_available = bauh_core::binary_exists("snap") || snap_dir.exists();
-    let snap_bytes = if snap_dir.exists() {
-        dir_size_bytes(snap_dir)
-    } else {
-        0
-    };
+    let mut snap_bytes: u64 = 0;
+    let mut snap_children = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(snap_dir) {
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let sz = if ft.is_dir() {
+                dir_size_bytes(&entry.path())
+            } else {
+                entry.metadata().map(|m| m.len()).unwrap_or(0)
+            };
+            snap_bytes = snap_bytes.saturating_add(sz);
+            if sz > 0 {
+                snap_children.push(StorageChild {
+                    name: entry.file_name().to_string_lossy().into_owned(),
+                    bytes: sz,
+                });
+            }
+        }
+    }
     items.push(BackendStorage {
         name: "Snap".to_string(),
         bytes: snap_bytes,
@@ -379,6 +525,7 @@ fn collect_backend_storage(paths: &AppPaths) -> Vec<BackendStorage> {
             "Not installed".to_string()
         },
         available: snap_available,
+        children: cap_children(snap_children, 64),
     });
 
     // Flatpak: system + user Flatpak directories (canonicalized to avoid double-counting)
@@ -389,6 +536,8 @@ fn collect_backend_storage(paths: &AppPaths) -> Vec<BackendStorage> {
     }
     let mut seen_fp = std::collections::HashSet::new();
     let mut fp_bytes: u64 = 0;
+    let mut fp_children = Vec::new();
+    let mut fp_item_bytes: u64 = 0;
     for r in fp_roots {
         if !r.exists() {
             continue;
@@ -396,7 +545,36 @@ fn collect_backend_storage(paths: &AppPaths) -> Vec<BackendStorage> {
         let canon = r.canonicalize().unwrap_or_else(|_| r.clone());
         if seen_fp.insert(canon) {
             fp_bytes = fp_bytes.saturating_add(dir_size_bytes(&r));
+            for sub in ["app", "runtime"] {
+                let sub_dir = r.join(sub);
+                let Ok(rd) = std::fs::read_dir(&sub_dir) else {
+                    continue;
+                };
+                for entry in rd.flatten() {
+                    let Ok(ft) = entry.file_type() else {
+                        continue;
+                    };
+                    if !ft.is_dir() || ft.is_symlink() {
+                        continue;
+                    }
+                    let sz = dir_size_bytes(&entry.path());
+                    if sz > 0 {
+                        fp_item_bytes = fp_item_bytes.saturating_add(sz);
+                        fp_children.push(StorageChild {
+                            name: entry.file_name().to_string_lossy().into_owned(),
+                            bytes: sz,
+                        });
+                    }
+                }
+            }
         }
+    }
+    let fp_remainder = fp_bytes.saturating_sub(fp_item_bytes);
+    if fp_remainder > 0 {
+        fp_children.push(StorageChild {
+            name: "Shared OSTree / Repo".to_string(),
+            bytes: fp_remainder,
+        });
     }
     items.push(BackendStorage {
         name: "Flatpak".to_string(),
@@ -407,23 +585,25 @@ fn collect_backend_storage(paths: &AppPaths) -> Vec<BackendStorage> {
             "Not installed".to_string()
         },
         available: flatpak_available || fp_bytes > 0,
+        children: cap_children(fp_children, 64),
     });
 
-    // APT / Debian: sum Installed-Size from dpkg-query
+    // APT / Debian: sum Installed-Size per package from dpkg-query
     if bauh_core::binary_exists("dpkg-query") {
-        let (apt_bytes, apt_count) = std::process::Command::new("dpkg-query")
-            .args(["-W", "-f=${Status}\t${Installed-Size}\n"])
+        let (apt_bytes, apt_count, apt_children) = std::process::Command::new("dpkg-query")
+            .args(["-W", "-f=${Package}\t${Status}\t${Installed-Size}\n"])
             .env("LC_ALL", "C")
             .output()
             .ok()
             .filter(|o| o.status.success())
-            .map(|o| parse_dpkg_total_bytes(&String::from_utf8_lossy(&o.stdout)))
-            .unwrap_or((0, 0));
+            .map(|o| parse_dpkg_packages(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or((0, 0, Vec::new()));
         items.push(BackendStorage {
             name: "APT / Debian".to_string(),
             bytes: apt_bytes,
             detail: format!("{apt_count} packages"),
             available: true,
+            children: apt_children,
         });
     } else {
         items.push(BackendStorage {
@@ -431,6 +611,7 @@ fn collect_backend_storage(paths: &AppPaths) -> Vec<BackendStorage> {
             bytes: 0,
             detail: "Not installed".to_string(),
             available: false,
+            children: Vec::new(),
         });
     }
 
@@ -450,25 +631,28 @@ fn collect_backend_storage(paths: &AppPaths) -> Vec<BackendStorage> {
                     .collect()
             })
             .unwrap_or_default();
-        let (arch_bytes, arch_count, aur_bytes, aur_count) = std::process::Command::new("pacman")
-            .arg("-Qi")
-            .env("LC_ALL", "C")
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| parse_pacman_qi_sizes(&String::from_utf8_lossy(&o.stdout), &foreign))
-            .unwrap_or((0, 0, 0, 0));
+        let (arch_bytes, arch_count, arch_children, aur_bytes, aur_count, aur_children) =
+            std::process::Command::new("pacman")
+                .arg("-Qi")
+                .env("LC_ALL", "C")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| parse_pacman_qi_packages(&String::from_utf8_lossy(&o.stdout), &foreign))
+                .unwrap_or((0, 0, Vec::new(), 0, 0, Vec::new()));
         items.push(BackendStorage {
             name: "Arch".to_string(),
             bytes: arch_bytes,
             detail: format!("{arch_count} packages"),
             available: true,
+            children: arch_children,
         });
         items.push(BackendStorage {
             name: "AUR".to_string(),
             bytes: aur_bytes,
             detail: format!("{aur_count} packages"),
             available: true,
+            children: aur_children,
         });
     } else {
         items.push(BackendStorage {
@@ -476,20 +660,35 @@ fn collect_backend_storage(paths: &AppPaths) -> Vec<BackendStorage> {
             bytes: 0,
             detail: "Not installed".to_string(),
             available: false,
+            children: Vec::new(),
         });
     }
 
     // Web Apps: Rauh's web directory + created .desktop launchers
     let mut web_bytes = dir_size_bytes(&paths.web_dir);
     let mut web_count: usize = 0;
+    let mut web_children = Vec::new();
+    if web_bytes > 0 {
+        web_children.push(StorageChild {
+            name: "Web Data".to_string(),
+            bytes: web_bytes,
+        });
+    }
     if let Ok(rd) = std::fs::read_dir(&paths.desktop_dir) {
         for entry in rd.flatten() {
             let fname = entry.file_name();
             let s = fname.to_string_lossy();
             if s.starts_with("bauh-rs-web-") && s.ends_with(".desktop") {
                 if let Ok(meta) = entry.metadata() {
-                    web_bytes = web_bytes.saturating_add(meta.len());
+                    let len = meta.len();
+                    web_bytes = web_bytes.saturating_add(len);
                     web_count += 1;
+                    if len > 0 {
+                        web_children.push(StorageChild {
+                            name: s.trim_end_matches(".desktop").to_string(),
+                            bytes: len,
+                        });
+                    }
                 }
             }
         }
@@ -499,6 +698,7 @@ fn collect_backend_storage(paths: &AppPaths) -> Vec<BackendStorage> {
         bytes: web_bytes,
         detail: format!("{web_count} launcher(s)"),
         available: true,
+        children: cap_children(web_children, 64),
     });
 
     items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
@@ -965,11 +1165,87 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         stats_row.append(&disk_refresh_btn);
         dash_box.append(&stats_row);
 
-        // 1) Disk Storage (shown FIRST, auto-refreshed every 5s)
+        // Shared live chart states
+        let chart_disks: Rc<RefCell<Vec<DiskUsage>>> = Rc::new(RefCell::new(Vec::new()));
+        let chart_backends: Rc<RefCell<Vec<BackendStorage>>> = Rc::new(RefCell::new(Vec::new()));
+        let sunburst_hovered: Rc<RefCell<Option<charts::SunburstSlice>>> =
+            Rc::new(RefCell::new(None));
+        let treemap_rects_cache: Rc<RefCell<Vec<charts::TreemapRect>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        let treemap_hovered: Rc<RefCell<Option<charts::TreemapRect>>> = Rc::new(RefCell::new(None));
+
+        // 1) Disk Storage — Interactive Sunburst Chart (shown FIRST, auto-refreshed every 5s)
         let disk_group = adw::PreferencesGroup::builder()
             .title("Disk Storage")
-            .description("Live partition usage (updates every 5s)")
+            .description("Live radial sunburst · hover any ring for details (updates every 5s)")
             .build();
+        let sunburst_area = gtk4::DrawingArea::builder()
+            .content_height(330)
+            .hexpand(true)
+            .build();
+        {
+            let d_ref = chart_disks.clone();
+            let b_ref = chart_backends.clone();
+            let h_ref = sunburst_hovered.clone();
+            sunburst_area.set_draw_func(move |_area, cr, w, h| {
+                let dark = adw::StyleManager::default().is_dark();
+                charts::draw_sunburst(
+                    cr,
+                    w as f64,
+                    h as f64,
+                    dark,
+                    &d_ref.borrow(),
+                    &b_ref.borrow(),
+                    h_ref.borrow().as_ref(),
+                );
+            });
+        }
+        {
+            let motion = gtk4::EventControllerMotion::new();
+            let area_w = sunburst_area.downgrade();
+            let d_ref = chart_disks.clone();
+            let b_ref = chart_backends.clone();
+            let h_ref = sunburst_hovered.clone();
+            motion.connect_motion(move |_ctrl, x, y| {
+                let Some(area) = area_w.upgrade() else {
+                    return;
+                };
+                let w = area.width() as f64;
+                let h = area.height() as f64;
+                let slices = charts::build_sunburst_slices(&d_ref.borrow(), &b_ref.borrow());
+                let found = charts::hit_test_sunburst(&slices, w, h, x, y).cloned();
+                let changed = *h_ref.borrow() != found;
+                if changed {
+                    if let Some(s) = &found {
+                        area.set_tooltip_text(Some(&format!(
+                            "{} — {} ({})",
+                            s.label,
+                            format_bytes(s.bytes),
+                            s.detail
+                        )));
+                    } else {
+                        area.set_tooltip_text(None);
+                    }
+                    *h_ref.borrow_mut() = found;
+                    area.queue_draw();
+                }
+            });
+            let area_wl = sunburst_area.downgrade();
+            let h_refl = sunburst_hovered.clone();
+            motion.connect_leave(move |_| {
+                if h_refl.borrow_mut().take().is_some() {
+                    if let Some(area) = area_wl.upgrade() {
+                        area.set_tooltip_text(None);
+                        area.queue_draw();
+                    }
+                }
+            });
+            sunburst_area.add_controller(motion);
+        }
+        let sunburst_frame = gtk4::Frame::builder().child(&sunburst_area).build();
+        sunburst_frame.set_margin_bottom(10);
+        disk_group.add(&sunburst_frame);
+
         let disk_list = gtk4::ListBox::new();
         disk_list.add_css_class("boxed-list");
         disk_list.set_selection_mode(gtk4::SelectionMode::None);
@@ -981,11 +1257,74 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         disk_group.add(&disk_list);
         dash_box.append(&disk_group);
 
-        // 2) Storage by Package Manager (shown SECOND, sorted largest first)
+        // 2) Storage by Package Manager — Interactive Squarified Treemap (shown SECOND)
         let pkg_storage_group = adw::PreferencesGroup::builder()
             .title("Storage by Package Manager")
-            .description("Disk space used by AppImage, Snap, Flatpak, APT, Arch/AUR &amp; Web Apps")
+            .description("Squarified treemap of AppImage, Snap, Flatpak, APT, Arch/AUR &amp; Web Apps · hover any tile")
             .build();
+        let treemap_area = gtk4::DrawingArea::builder()
+            .content_height(340)
+            .hexpand(true)
+            .build();
+        {
+            let b_ref = chart_backends.clone();
+            let rc_ref = treemap_rects_cache.clone();
+            let h_ref = treemap_hovered.clone();
+            treemap_area.set_draw_func(move |_area, cr, w, h| {
+                let dark = adw::StyleManager::default().is_dark();
+                let rects = charts::build_treemap_rects(&b_ref.borrow(), w as f64, h as f64);
+                let hov = h_ref.borrow().clone();
+                charts::draw_treemap(cr, w as f64, h as f64, dark, &rects, hov.as_ref());
+                *rc_ref.borrow_mut() = rects;
+            });
+        }
+        {
+            let motion = gtk4::EventControllerMotion::new();
+            let area_w = treemap_area.downgrade();
+            let rc_ref = treemap_rects_cache.clone();
+            let h_ref = treemap_hovered.clone();
+            motion.connect_motion(move |_ctrl, x, y| {
+                let Some(area) = area_w.upgrade() else {
+                    return;
+                };
+                let found = charts::hit_test_treemap(&rc_ref.borrow(), x, y).cloned();
+                let changed = *h_ref.borrow() != found;
+                if changed {
+                    if let Some(r) = &found {
+                        let tip = if r.is_group {
+                            format!("{} — {} on disk", r.backend, format_bytes(r.bytes))
+                        } else {
+                            format!(
+                                "{} › {} — {} on disk",
+                                r.backend,
+                                r.label,
+                                format_bytes(r.bytes)
+                            )
+                        };
+                        area.set_tooltip_text(Some(&tip));
+                    } else {
+                        area.set_tooltip_text(None);
+                    }
+                    *h_ref.borrow_mut() = found;
+                    area.queue_draw();
+                }
+            });
+            let area_wl = treemap_area.downgrade();
+            let h_refl = treemap_hovered.clone();
+            motion.connect_leave(move |_| {
+                if h_refl.borrow_mut().take().is_some() {
+                    if let Some(area) = area_wl.upgrade() {
+                        area.set_tooltip_text(None);
+                        area.queue_draw();
+                    }
+                }
+            });
+            treemap_area.add_controller(motion);
+        }
+        let treemap_frame = gtk4::Frame::builder().child(&treemap_area).build();
+        treemap_frame.set_margin_bottom(10);
+        pkg_storage_group.add(&treemap_frame);
+
         let pkg_storage_list = gtk4::ListBox::new();
         pkg_storage_list.add_css_class("boxed-list");
         pkg_storage_list.set_selection_mode(gtk4::SelectionMode::None);
@@ -1725,6 +2064,12 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         let disk_list_weak = disk_list.downgrade();
         let pkg_storage_group_weak = pkg_storage_group.downgrade();
         let pkg_storage_list_weak = pkg_storage_list.downgrade();
+        let sunburst_area_weak = sunburst_area.downgrade();
+        let treemap_area_weak = treemap_area.downgrade();
+        let chart_disks_poll = chart_disks.clone();
+        let chart_backends_poll = chart_backends.clone();
+        let sunburst_hov_poll = sunburst_hovered.clone();
+        let treemap_hov_poll = treemap_hovered.clone();
         let stats_weak = stats_label.downgrade();
         let installed_count = Rc::new(RefCell::new(0usize));
         let updates_count = Rc::new(RefCell::new(0usize));
@@ -2042,9 +2387,24 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                         }
                     }
                     UiEvent::Disks(disks, updated_at) => {
+                        *chart_disks_poll.borrow_mut() = disks.clone();
+                        *sunburst_hov_poll.borrow_mut() = None;
+                        if let Some(area) = sunburst_area_weak.upgrade() {
+                            area.queue_draw();
+                        }
                         render_disk_rows(&disk_group_weak, &disk_list_weak, &disks, &updated_at);
                     }
                     UiEvent::Storage(snap) => {
+                        *chart_disks_poll.borrow_mut() = snap.disks.clone();
+                        *chart_backends_poll.borrow_mut() = snap.backends.clone();
+                        *sunburst_hov_poll.borrow_mut() = None;
+                        *treemap_hov_poll.borrow_mut() = None;
+                        if let Some(area) = sunburst_area_weak.upgrade() {
+                            area.queue_draw();
+                        }
+                        if let Some(area) = treemap_area_weak.upgrade() {
+                            area.queue_draw();
+                        }
                         render_disk_rows(
                             &disk_group_weak,
                             &disk_list_weak,
