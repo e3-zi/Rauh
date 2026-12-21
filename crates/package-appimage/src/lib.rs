@@ -541,10 +541,10 @@ mod tests {
 
     #[test]
     fn detects_fuse_and_dlopen_mount_errors() {
+        assert!(is_fuse_mount_error("dlopen(): error loading libfuse.so.2"));
         assert!(is_fuse_mount_error(
-            "dlopen(): error loading libfuse.so.2"
+            "Cannot mount AppImage, please check your FUSE setup."
         ));
-        assert!(is_fuse_mount_error("Cannot mount AppImage, please check your FUSE setup."));
         assert!(is_fuse_mount_error("fusermount: fuse device not found"));
         assert!(!is_fuse_mount_error("application exited normally"));
     }
