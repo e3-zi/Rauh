@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 (2026-12-21)
+
+- Added real-time **Disk Storage** monitor on the Dashboard showing mounted partitions (used, free, total, filesystem type, percentage bar).
+- Added real-time **Storage by Package Manager** breakdown on the Dashboard showing disk space used by AppImage, Snap, Flatpak, Arch, AUR, APT / Debian, and Web Apps.
+- Hardcoded the GitHub Releases update endpoint (`https://api.github.com/repos/e3-zi/Rauh/releases/latest`) and removed the editable Release API URL field from Settings.
+
 ## 0.1.1 (2026-12-21)
 
 - Fixed Rust 1.100 Clippy errors (`unnecessary_sort_by` in `bauh-package-appimage`, `cloned_ref_to_slice_refs` in `bauh-ui`).

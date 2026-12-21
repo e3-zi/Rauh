@@ -3,6 +3,508 @@ use bauh_database::Database;
 use bauh_package_manager::ManagerOrchestrator;
 use std::sync::Arc;
 
+const RELEASE_API_URL: &str = "https://api.github.com/repos/e3-zi/Rauh/releases/latest";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskUsage {
+    pub source: String,
+    pub fstype: String,
+    pub mountpoint: String,
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub avail_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendStorage {
+    pub name: String,
+    pub bytes: u64,
+    pub detail: String,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone)]
+struct StorageSnapshot {
+    disks: Vec<DiskUsage>,
+    backends: Vec<BackendStorage>,
+    updated_at: String,
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    const TIB: f64 = GIB * 1024.0;
+    let b = bytes as f64;
+    if b >= TIB {
+        format!("{:.2} TiB", b / TIB)
+    } else if b >= GIB {
+        format!("{:.2} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub fn parse_df_output(output: &str) -> Vec<DiskUsage> {
+    let skip_fs = [
+        "tmpfs",
+        "devtmpfs",
+        "squashfs",
+        "overlay",
+        "proc",
+        "sysfs",
+        "cgroup",
+        "cgroup2",
+        "debugfs",
+        "tracefs",
+        "securityfs",
+        "pstore",
+        "bpf",
+        "ramfs",
+        "autofs",
+        "nsfs",
+        "mqueue",
+        "hugetlbfs",
+        "efivarfs",
+        "configfs",
+        "devpts",
+        "fusectl",
+        "binfmt_misc",
+        "rpc_pipefs",
+        "fuse.portal",
+        "fuse.gvfsd-fuse",
+        "fuse.revokefs-fuse",
+    ];
+    let mut by_source: std::collections::BTreeMap<String, DiskUsage> =
+        std::collections::BTreeMap::new();
+
+    for line in output.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 7 {
+            continue;
+        }
+        let source = cols[0];
+        let fstype = cols[1];
+        let mountpoint = cols[6..].join(" ");
+        if skip_fs.contains(&fstype)
+            || source == "none"
+            || mountpoint.starts_with("/tmp/.mount_")
+            || mountpoint.starts_with("/snap/")
+        {
+            continue;
+        }
+        let Ok(total_bytes) = cols[2].parse::<u64>() else {
+            continue;
+        };
+        let Ok(used_bytes) = cols[3].parse::<u64>() else {
+            continue;
+        };
+        let Ok(avail_bytes) = cols[4].parse::<u64>() else {
+            continue;
+        };
+        if total_bytes == 0 {
+            continue;
+        }
+        let entry = DiskUsage {
+            source: source.to_string(),
+            fstype: fstype.to_string(),
+            mountpoint: mountpoint.clone(),
+            total_bytes,
+            used_bytes,
+            avail_bytes,
+        };
+        match by_source.get(source) {
+            Some(existing) if existing.mountpoint.len() <= entry.mountpoint.len() => {}
+            _ => {
+                by_source.insert(source.to_string(), entry);
+            }
+        }
+    }
+
+    let mut disks: Vec<DiskUsage> = by_source.into_values().collect();
+    disks.sort_by(|a, b| {
+        (a.mountpoint != "/")
+            .cmp(&(b.mountpoint != "/"))
+            .then_with(|| a.mountpoint.cmp(&b.mountpoint))
+    });
+    disks
+}
+
+pub fn parse_dpkg_total_bytes(output: &str) -> (u64, usize) {
+    let mut total_kib: u64 = 0;
+    let mut count: usize = 0;
+    for line in output.lines() {
+        let Some((status, size_str)) = line.split_once('\t') else {
+            continue;
+        };
+        if !status.contains("install ok installed") {
+            continue;
+        }
+        count += 1;
+        if let Ok(kib) = size_str.trim().parse::<u64>() {
+            total_kib = total_kib.saturating_add(kib);
+        }
+    }
+    (total_kib.saturating_mul(1024), count)
+}
+
+fn parse_size_unit_bytes(raw: &str) -> Option<u64> {
+    let mut parts = raw.split_whitespace();
+    let num: f64 = parts.next()?.replace(',', ".").parse().ok()?;
+    let unit = parts.next().unwrap_or("B");
+    let mult = match unit {
+        "B" => 1.0,
+        "KiB" | "KB" => 1024.0,
+        "MiB" | "MB" => 1024.0 * 1024.0,
+        "GiB" | "GB" => 1024.0 * 1024.0 * 1024.0,
+        "TiB" | "TB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
+    };
+    Some((num * mult).max(0.0) as u64)
+}
+
+pub fn parse_pacman_qi_sizes(
+    output: &str,
+    foreign: &std::collections::HashSet<String>,
+) -> (u64, usize, u64, usize) {
+    let mut arch_bytes: u64 = 0;
+    let mut arch_count: usize = 0;
+    let mut aur_bytes: u64 = 0;
+    let mut aur_count: usize = 0;
+    let mut cur_name: Option<&str> = None;
+
+    for line in output.lines() {
+        if let Some((k_raw, v_raw)) = line.split_once(':') {
+            let k = k_raw.trim();
+            let v = v_raw.trim();
+            if k == "Name" {
+                cur_name = Some(v);
+                if foreign.contains(v) {
+                    aur_count += 1;
+                } else {
+                    arch_count += 1;
+                }
+            } else if k == "Installed Size" {
+                if let (Some(name), Some(bytes)) = (cur_name, parse_size_unit_bytes(v)) {
+                    if foreign.contains(name) {
+                        aur_bytes = aur_bytes.saturating_add(bytes);
+                    } else {
+                        arch_bytes = arch_bytes.saturating_add(bytes);
+                    }
+                }
+            }
+        }
+    }
+    (arch_bytes, arch_count, aur_bytes, aur_count)
+}
+
+#[cfg(feature = "gtk")]
+fn render_disk_rows(
+    group_weak: &gtk4::glib::WeakRef<libadwaita::PreferencesGroup>,
+    list_weak: &gtk4::glib::WeakRef<gtk4::ListBox>,
+    disks: &[DiskUsage],
+    updated_at: &str,
+) {
+    use gtk4::prelude::*;
+    use libadwaita as adw;
+    use libadwaita::prelude::*;
+
+    if let Some(g) = group_weak.upgrade() {
+        g.set_description(Some(&format!(
+            "Live partition usage · updated {updated_at} (every 5s)"
+        )));
+    }
+    let Some(list) = list_weak.upgrade() else {
+        return;
+    };
+    while let Some(c) = list.first_child() {
+        list.remove(&c);
+    }
+    if disks.is_empty() {
+        list.append(
+            &adw::ActionRow::builder()
+                .title("No mounted disks detected")
+                .build(),
+        );
+        return;
+    }
+    for d in disks {
+        let frac = (d.used_bytes as f64 / d.total_bytes as f64).clamp(0.0, 1.0);
+        let pct = (frac * 100.0).round() as u32;
+        let row = adw::ActionRow::builder()
+            .title(gtk4::glib::markup_escape_text(&format!(
+                "{} ({})",
+                d.mountpoint, d.source
+            )))
+            .subtitle(gtk4::glib::markup_escape_text(&format!(
+                "{} used · {} free · {} total ({})",
+                format_bytes(d.used_bytes),
+                format_bytes(d.avail_bytes),
+                format_bytes(d.total_bytes),
+                d.fstype
+            )))
+            .build();
+        let bar = gtk4::ProgressBar::builder()
+            .fraction(frac)
+            .width_request(150)
+            .valign(gtk4::Align::Center)
+            .build();
+        let pct_lbl = gtk4::Label::new(Some(&format!("{pct}%")));
+        pct_lbl.add_css_class("numeric");
+        pct_lbl.set_width_chars(4);
+        pct_lbl.set_xalign(1.0);
+        pct_lbl.set_valign(gtk4::Align::Center);
+        if pct >= 90 {
+            pct_lbl.add_css_class("error");
+        } else if pct >= 75 {
+            pct_lbl.add_css_class("warning");
+        }
+        row.add_suffix(&bar);
+        row.add_suffix(&pct_lbl);
+        list.append(&row);
+    }
+}
+
+#[cfg(feature = "gtk")]
+fn dir_size_bytes(root: &std::path::Path) -> u64 {
+    if !root.exists() {
+        return 0;
+    }
+    let mut total: u64 = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file() {
+                if let Ok(meta) = entry.metadata() {
+                    total = total.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+    total
+}
+
+#[cfg(feature = "gtk")]
+fn collect_disks() -> Vec<DiskUsage> {
+    let Ok(out) = std::process::Command::new("df")
+        .args(["-B1", "-P", "-T"])
+        .env("LC_ALL", "C")
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_df_output(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg(feature = "gtk")]
+fn collect_backend_storage(paths: &AppPaths) -> Vec<BackendStorage> {
+    let mut items = Vec::new();
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+
+    // AppImage: sum unique AppImage binaries across standard directories
+    let mut seen_appimages = std::collections::HashSet::new();
+    let mut appimage_bytes: u64 = 0;
+    let mut appimage_count: usize = 0;
+    let mut scan_dirs = vec![paths.appimage_dir.clone()];
+    if let Some(h) = &home {
+        scan_dirs.push(h.join("AppImages"));
+        scan_dirs.push(h.join("Applications"));
+        scan_dirs.push(h.join(".local/share/bauh/appimage/installed"));
+    }
+    for dir in scan_dirs {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let is_appimage = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("appimage"))
+                .unwrap_or(false);
+            if !is_appimage {
+                continue;
+            }
+            let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if seen_appimages.insert(canon) {
+                if let Ok(meta) = std::fs::metadata(&path) {
+                    appimage_bytes = appimage_bytes.saturating_add(meta.len());
+                    appimage_count += 1;
+                }
+            }
+        }
+    }
+    items.push(BackendStorage {
+        name: "AppImage".to_string(),
+        bytes: appimage_bytes,
+        detail: format!("{appimage_count} file(s)"),
+        available: true,
+    });
+
+    // Snap: measure /var/lib/snapd/snaps (actual .snap archives, avoids double-counting /snap mounts)
+    let snap_dir = std::path::Path::new("/var/lib/snapd/snaps");
+    let snap_available = bauh_core::binary_exists("snap") || snap_dir.exists();
+    let snap_bytes = if snap_dir.exists() {
+        dir_size_bytes(snap_dir)
+    } else {
+        0
+    };
+    items.push(BackendStorage {
+        name: "Snap".to_string(),
+        bytes: snap_bytes,
+        detail: if snap_available {
+            "/var/lib/snapd/snaps".to_string()
+        } else {
+            "Not installed".to_string()
+        },
+        available: snap_available,
+    });
+
+    // Flatpak: system + user Flatpak directories (canonicalized to avoid double-counting)
+    let flatpak_available = bauh_core::binary_exists("flatpak");
+    let mut fp_roots = vec![std::path::PathBuf::from("/var/lib/flatpak")];
+    if let Some(h) = &home {
+        fp_roots.push(h.join(".local/share/flatpak"));
+    }
+    let mut seen_fp = std::collections::HashSet::new();
+    let mut fp_bytes: u64 = 0;
+    for r in fp_roots {
+        if !r.exists() {
+            continue;
+        }
+        let canon = r.canonicalize().unwrap_or_else(|_| r.clone());
+        if seen_fp.insert(canon) {
+            fp_bytes = fp_bytes.saturating_add(dir_size_bytes(&r));
+        }
+    }
+    items.push(BackendStorage {
+        name: "Flatpak".to_string(),
+        bytes: fp_bytes,
+        detail: if flatpak_available {
+            "System + user runtimes & apps".to_string()
+        } else {
+            "Not installed".to_string()
+        },
+        available: flatpak_available || fp_bytes > 0,
+    });
+
+    // APT / Debian: sum Installed-Size from dpkg-query
+    if bauh_core::binary_exists("dpkg-query") {
+        let (apt_bytes, apt_count) = std::process::Command::new("dpkg-query")
+            .args(["-W", "-f=${Status}\t${Installed-Size}\n"])
+            .env("LC_ALL", "C")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| parse_dpkg_total_bytes(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or((0, 0));
+        items.push(BackendStorage {
+            name: "APT / Debian".to_string(),
+            bytes: apt_bytes,
+            detail: format!("{apt_count} packages"),
+            available: true,
+        });
+    } else {
+        items.push(BackendStorage {
+            name: "APT / Debian".to_string(),
+            bytes: 0,
+            detail: "Not installed".to_string(),
+            available: false,
+        });
+    }
+
+    // Arch / AUR: sum Installed Size from pacman -Qi split by pacman -Qqm
+    if bauh_core::binary_exists("pacman") {
+        let foreign: std::collections::HashSet<String> = std::process::Command::new("pacman")
+            .arg("-Qqm")
+            .env("LC_ALL", "C")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (arch_bytes, arch_count, aur_bytes, aur_count) = std::process::Command::new("pacman")
+            .arg("-Qi")
+            .env("LC_ALL", "C")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| parse_pacman_qi_sizes(&String::from_utf8_lossy(&o.stdout), &foreign))
+            .unwrap_or((0, 0, 0, 0));
+        items.push(BackendStorage {
+            name: "Arch".to_string(),
+            bytes: arch_bytes,
+            detail: format!("{arch_count} packages"),
+            available: true,
+        });
+        items.push(BackendStorage {
+            name: "AUR".to_string(),
+            bytes: aur_bytes,
+            detail: format!("{aur_count} packages"),
+            available: true,
+        });
+    } else {
+        items.push(BackendStorage {
+            name: "Arch / AUR".to_string(),
+            bytes: 0,
+            detail: "Not installed".to_string(),
+            available: false,
+        });
+    }
+
+    // Web Apps: Rauh's web directory + created .desktop launchers
+    let mut web_bytes = dir_size_bytes(&paths.web_dir);
+    let mut web_count: usize = 0;
+    if let Ok(rd) = std::fs::read_dir(&paths.desktop_dir) {
+        for entry in rd.flatten() {
+            let fname = entry.file_name();
+            let s = fname.to_string_lossy();
+            if s.starts_with("bauh-rs-web-") && s.ends_with(".desktop") {
+                if let Ok(meta) = entry.metadata() {
+                    web_bytes = web_bytes.saturating_add(meta.len());
+                    web_count += 1;
+                }
+            }
+        }
+    }
+    items.push(BackendStorage {
+        name: "Web Apps".to_string(),
+        bytes: web_bytes,
+        detail: format!("{web_count} launcher(s)"),
+        available: true,
+    });
+
+    items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
+    items
+}
+
 #[derive(Clone)]
 pub struct UiContext {
     pub orchestrator: ManagerOrchestrator,
@@ -431,11 +933,13 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             Updates(Vec<bauh_domain::PackageUpdate>),
             Search(Vec<bauh_domain::Package>),
             Repos(Vec<bauh_domain::Repository>),
+            Disks(Vec<DiskUsage>, String),
+            Storage(StorageSnapshot),
         }
         let (tx, rx) = std::sync::mpsc::channel::<UiEvent>();
 
         // --- Dashboard ---
-        let dash_box = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        let dash_box = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
         dash_box.set_margin_top(20);
         dash_box.set_margin_bottom(20);
         dash_box.set_margin_start(20);
@@ -446,11 +950,54 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         dash_title.set_halign(gtk4::Align::Start);
         dash_box.append(&dash_title);
 
+        let stats_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let stats_label = gtk4::Label::new(Some("Loading live system counts..."));
         stats_label.set_halign(gtk4::Align::Start);
+        stats_label.set_hexpand(true);
         stats_label.add_css_class("dim-label");
-        dash_box.append(&stats_label);
+        let disk_refresh_btn = gtk4::Button::builder()
+            .icon_name("view-refresh-symbolic")
+            .tooltip_text("Refresh storage now")
+            .valign(gtk4::Align::Center)
+            .build();
+        disk_refresh_btn.add_css_class("flat");
+        stats_row.append(&stats_label);
+        stats_row.append(&disk_refresh_btn);
+        dash_box.append(&stats_row);
 
+        // 1) Disk Storage (shown FIRST, auto-refreshed every 5s)
+        let disk_group = adw::PreferencesGroup::builder()
+            .title("Disk Storage")
+            .description("Live partition usage (updates every 5s)")
+            .build();
+        let disk_list = gtk4::ListBox::new();
+        disk_list.add_css_class("boxed-list");
+        disk_list.set_selection_mode(gtk4::SelectionMode::None);
+        disk_list.append(
+            &adw::ActionRow::builder()
+                .title("Reading disk usage...")
+                .build(),
+        );
+        disk_group.add(&disk_list);
+        dash_box.append(&disk_group);
+
+        // 2) Storage by Package Manager (shown SECOND, sorted largest first)
+        let pkg_storage_group = adw::PreferencesGroup::builder()
+            .title("Storage by Package Manager")
+            .description("Disk space used by AppImage, Snap, Flatpak, APT, Arch/AUR &amp; Web Apps")
+            .build();
+        let pkg_storage_list = gtk4::ListBox::new();
+        pkg_storage_list.add_css_class("boxed-list");
+        pkg_storage_list.set_selection_mode(gtk4::SelectionMode::None);
+        pkg_storage_list.append(
+            &adw::ActionRow::builder()
+                .title("Calculating package storage...")
+                .build(),
+        );
+        pkg_storage_group.add(&pkg_storage_list);
+        dash_box.append(&pkg_storage_group);
+
+        // 3) Detected Package Backends
         let backend_group = adw::PreferencesGroup::builder()
             .title("Detected Package Backends")
             .description(
@@ -744,18 +1291,6 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             .build();
         update_group.add(&ver_row);
 
-        let url_entry = gtk4::Entry::builder()
-            .text("https://api.github.com/repos/e3-zi/Rauh/releases/latest")
-            .hexpand(true)
-            .valign(gtk4::Align::Center)
-            .build();
-        let url_row = adw::ActionRow::builder()
-            .title("Release API URL")
-            .subtitle("GitHub Releases /latest JSON endpoint")
-            .build();
-        url_row.add_suffix(&url_entry);
-        update_group.add(&url_row);
-
         let update_spinner = gtk4::Spinner::builder()
             .visible(false)
             .valign(gtk4::Align::Center)
@@ -790,20 +1325,12 @@ pub fn run_gui(ctx: UiContext) -> i32 {
 
         {
             let rt_upd = ctx.runtime.clone();
-            let url_e = url_entry.clone();
             let sp = update_spinner.clone();
             let btn_chk = check_btn.clone();
             let btn_inst = install_upd_btn.clone();
             let row_w = action_row.downgrade();
             let tx_u = upd_tx.clone();
             check_btn.connect_clicked(move |_| {
-                let api_url = url_e.text().trim().to_string();
-                if !(api_url.starts_with("https://") || api_url.starts_with("http://")) {
-                    if let Some(r) = row_w.upgrade() {
-                        r.set_subtitle("Invalid Release API URL (must start with https://)");
-                    }
-                    return;
-                }
                 sp.set_visible(true);
                 sp.start();
                 btn_chk.set_sensitive(false);
@@ -824,7 +1351,7 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                             return;
                         }
                     };
-                    let resp = match client.get(&api_url).send().await {
+                    let resp = match client.get(RELEASE_API_URL).send().await {
                         Ok(r) => r,
                         Err(e) => {
                             let _ = tx_req.send(UpdateEvent::Error(format!("Network error: {e}")));
@@ -1053,13 +1580,89 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         settings_box.add(&update_group);
         stack.add_titled(&settings_box, Some("settings"), "Settings");
 
+        // Real-time storage scanner (guarded against overlapping scans)
+        let storage_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let disk_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let refresh_storage: Arc<dyn Fn() + Send + Sync> = {
+            let paths_s = ctx.paths.clone();
+            let tx_s = tx.clone();
+            let rt_s = ctx.runtime.clone();
+            let busy = storage_busy.clone();
+            Arc::new(move || {
+                if busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let paths_run = paths_s.clone();
+                let tx_run = tx_s.clone();
+                let busy_run = busy.clone();
+                rt_s.spawn_blocking(move || {
+                    let disks = collect_disks();
+                    let backends = collect_backend_storage(&paths_run);
+                    let updated_at = chrono::Local::now().format("%H:%M:%S").to_string();
+                    let _ = tx_run.send(UiEvent::Storage(StorageSnapshot {
+                        disks,
+                        backends,
+                        updated_at,
+                    }));
+                    busy_run.store(false, std::sync::atomic::Ordering::SeqCst);
+                });
+            })
+        };
+        let refresh_disks: Arc<dyn Fn() + Send + Sync> = {
+            let tx_d = tx.clone();
+            let rt_d = ctx.runtime.clone();
+            let busy = disk_busy.clone();
+            Arc::new(move || {
+                if busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let tx_run = tx_d.clone();
+                let busy_run = busy.clone();
+                rt_d.spawn_blocking(move || {
+                    let disks = collect_disks();
+                    let updated_at = chrono::Local::now().format("%H:%M:%S").to_string();
+                    let _ = tx_run.send(UiEvent::Disks(disks, updated_at));
+                    busy_run.store(false, std::sync::atomic::Ordering::SeqCst);
+                });
+            })
+        };
+        {
+            let rs = refresh_storage.clone();
+            disk_refresh_btn.connect_clicked(move |_| rs());
+        }
+        // Real-time timers: disk partitions every 5s, full package storage every 15s
+        {
+            let rd = refresh_disks.clone();
+            let win_alive = window.downgrade();
+            gtk4::glib::timeout_add_local(std::time::Duration::from_secs(5), move || {
+                if win_alive.upgrade().is_none() {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                rd();
+                gtk4::glib::ControlFlow::Continue
+            });
+        }
+        {
+            let rs = refresh_storage.clone();
+            let win_alive = window.downgrade();
+            gtk4::glib::timeout_add_local(std::time::Duration::from_secs(15), move || {
+                if win_alive.upgrade().is_none() {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                rs();
+                gtk4::glib::ControlFlow::Continue
+            });
+        }
+
         // Shared refresh helper used on startup and after any Install/Update/Remove succeeds
         let refresh_all: Arc<dyn Fn() + Send + Sync> = {
             let orch = ctx.orchestrator.clone();
             let en = enabled.clone();
             let tx_ref = tx.clone();
             let rt_ref = ctx.runtime.clone();
+            let rs_ref = refresh_storage.clone();
             Arc::new(move || {
+                rs_ref();
                 let orch = orch.clone();
                 let en = en.clone();
                 let tx_i = tx_ref.clone();
@@ -1118,6 +1721,10 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         let spinner_weak = search_spinner.downgrade();
         let status_weak = search_status.downgrade();
         let repos_weak = repos_list.downgrade();
+        let disk_group_weak = disk_group.downgrade();
+        let disk_list_weak = disk_list.downgrade();
+        let pkg_storage_group_weak = pkg_storage_group.downgrade();
+        let pkg_storage_list_weak = pkg_storage_list.downgrade();
         let stats_weak = stats_label.downgrade();
         let installed_count = Rc::new(RefCell::new(0usize));
         let updates_count = Rc::new(RefCell::new(0usize));
@@ -1434,6 +2041,83 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                             }
                         }
                     }
+                    UiEvent::Disks(disks, updated_at) => {
+                        render_disk_rows(&disk_group_weak, &disk_list_weak, &disks, &updated_at);
+                    }
+                    UiEvent::Storage(snap) => {
+                        render_disk_rows(
+                            &disk_group_weak,
+                            &disk_list_weak,
+                            &snap.disks,
+                            &snap.updated_at,
+                        );
+
+                        let total_pkg_bytes: u64 = snap
+                            .backends
+                            .iter()
+                            .fold(0u64, |acc, b| acc.saturating_add(b.bytes));
+                        let max_pkg_bytes: u64 = snap
+                            .backends
+                            .iter()
+                            .map(|b| b.bytes)
+                            .max()
+                            .unwrap_or(0)
+                            .max(1);
+                        if let Some(g) = pkg_storage_group_weak.upgrade() {
+                            g.set_description(Some(&format!(
+                                "Total tracked: {} · updated {} (every 15s)",
+                                format_bytes(total_pkg_bytes),
+                                snap.updated_at
+                            )));
+                        }
+                        if let Some(list) = pkg_storage_list_weak.upgrade() {
+                            while let Some(c) = list.first_child() {
+                                list.remove(&c);
+                            }
+                            for b in &snap.backends {
+                                let frac = if b.bytes == 0 {
+                                    0.0
+                                } else {
+                                    (b.bytes as f64 / max_pkg_bytes as f64).clamp(0.0, 1.0)
+                                };
+                                let share = if total_pkg_bytes > 0 && b.bytes > 0 {
+                                    format!(
+                                        " ({:.1}%)",
+                                        (b.bytes as f64 / total_pkg_bytes as f64) * 100.0
+                                    )
+                                } else {
+                                    String::new()
+                                };
+                                let row = adw::ActionRow::builder()
+                                    .title(gtk4::glib::markup_escape_text(&b.name))
+                                    .subtitle(gtk4::glib::markup_escape_text(&format!(
+                                        "{}{share}",
+                                        b.detail
+                                    )))
+                                    .build();
+                                let bar = gtk4::ProgressBar::builder()
+                                    .fraction(frac)
+                                    .width_request(150)
+                                    .valign(gtk4::Align::Center)
+                                    .build();
+                                let size_lbl = gtk4::Label::new(Some(&if b.available {
+                                    format_bytes(b.bytes)
+                                } else {
+                                    "—".to_string()
+                                }));
+                                size_lbl.add_css_class("numeric");
+                                size_lbl.set_width_chars(10);
+                                size_lbl.set_xalign(1.0);
+                                size_lbl.set_valign(gtk4::Align::Center);
+                                if !b.available {
+                                    size_lbl.add_css_class("dim-label");
+                                }
+                                row.add_suffix(&bar);
+                                row.add_suffix(&size_lbl);
+                                list.append(&row);
+                            }
+                        }
+                    }
                     UiEvent::Repos(repos) => {
                         if let Some(list) = repos_weak.upgrade() {
                             while let Some(c) = list.first_child() {
@@ -1513,5 +2197,55 @@ mod tests {
         assert!(is_newer_version("0.1.9", "1.0.0"));
         assert!(!is_newer_version("0.1.0", "0.1.0"));
         assert!(!is_newer_version("0.2.0", "0.1.9"));
+    }
+
+    #[test]
+    fn format_bytes_human_readable() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2.0 KiB");
+        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MiB");
+        assert_eq!(format_bytes(3 * 1024 * 1024 * 1024), "3.00 GiB");
+    }
+
+    #[test]
+    fn parse_df_filters_pseudo_and_dedups() {
+        let sample = "\
+Filesystem     Type     1B-blocks        Used   Available Capacity Mounted on
+tmpfs          tmpfs    100000000      100000    99900000       1% /run
+/dev/loop1     squashfs 100000000   100000000           0     100% /snap/core/1
+/dev/sda2      ext4   10000000000  8000000000  2000000000      80% /
+/dev/sda2      ext4   10000000000  8000000000  2000000000      80% /var/lib/docker/bind
+/dev/sdb1      ext4   20000000000  5000000000 15000000000      25% /home
+";
+        let disks = parse_df_output(sample);
+        assert_eq!(disks.len(), 2);
+        assert_eq!(disks[0].mountpoint, "/");
+        assert_eq!(disks[0].used_bytes, 8_000_000_000);
+        assert_eq!(disks[1].mountpoint, "/home");
+    }
+
+    #[test]
+    fn parse_package_sizes_dpkg_and_pacman() {
+        let dpkg = "\
+install ok installed\t1024
+deinstall ok config-files\t9999
+install ok installed\t2048
+";
+        assert_eq!(parse_dpkg_total_bytes(dpkg), (3072 * 1024, 2));
+
+        let pacman = "\
+Name            : glibc
+Installed Size  : 40.00 MiB
+
+Name            : my-aur-app
+Installed Size  : 10.00 MiB
+";
+        let mut foreign = std::collections::HashSet::new();
+        foreign.insert("my-aur-app".to_string());
+        let (arch_b, arch_n, aur_b, aur_n) = parse_pacman_qi_sizes(pacman, &foreign);
+        assert_eq!(arch_n, 1);
+        assert_eq!(aur_n, 1);
+        assert_eq!(arch_b, 40 * 1024 * 1024);
+        assert_eq!(aur_b, 10 * 1024 * 1024);
     }
 }
