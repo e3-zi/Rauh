@@ -1351,7 +1351,9 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                                         if let (Some(w), Some(mgr)) =
                                             (ww.upgrade(), orch.manager_for(backend))
                                         {
-                                            if let Ok(plan) = mgr.plan_upgrade(&[pid.clone()]) {
+                                            if let Ok(plan) =
+                                                mgr.plan_upgrade(std::slice::from_ref(&pid))
+                                            {
                                                 show_plan_dialog(
                                                     &w,
                                                     "Confirm Upgrade",

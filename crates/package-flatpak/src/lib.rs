@@ -178,7 +178,7 @@ impl Default for FlatpakManager {
 impl FlatpakManager {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
-            .user_agent("bauh-rs/0.1.0")
+            .user_agent(concat!("bauh-rs/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(12))
             .build()
             .unwrap_or_default();

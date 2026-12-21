@@ -359,7 +359,7 @@ pub struct ArchManager {
 impl ArchManager {
     pub fn new(include_aur: bool) -> Self {
         let http = reqwest::Client::builder()
-            .user_agent("bauh-rs/0.1.0")
+            .user_agent(concat!("bauh-rs/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(15))
             .build()
             .unwrap_or_default();
