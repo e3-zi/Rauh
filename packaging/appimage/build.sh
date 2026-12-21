@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APPDIR="$ROOT_DIR/target/AppDir"
 DIST_DIR="$ROOT_DIR/dist"
 BUNDLE_LIBS="${BUNDLE_LIBS:-0}"
-OFFLINE_FLAG="${CARGO_OFFLINE:---offline}"
+OFFLINE_FLAG="${CARGO_OFFLINE---offline}"
 VERSION="$(awk -F'"' '/^version = / {print $2; exit}' "$ROOT_DIR/Cargo.toml")"
 
 echo "==> Building Rauh v${VERSION} release binary..."
