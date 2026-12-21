@@ -18,7 +18,7 @@ mkdir -p \
   "$APPDIR/usr/share/applications" \
   "$APPDIR/usr/share/metainfo" \
   "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
-  "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
+  "$APPDIR/usr/share/icons/hicolor/512x512/apps" \
   "$DIST_DIR"
 
 cp "$ROOT_DIR/target/release/rauh" "$APPDIR/usr/bin/rauh"
@@ -62,24 +62,10 @@ X-AppImage-Version=${VERSION}
 EOF
 cp "$APPDIR/rauh.desktop" "$APPDIR/usr/share/applications/rauh.desktop"
 
-cat > "$APPDIR/rauh.svg" << 'EOF'
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#3584e4"/>
-  <path d="M18 24l14-8 14 8v16l-14 8-14-8z" fill="none" stroke="#fff" stroke-width="4" stroke-linejoin="round"/>
-  <path d="M18 24l14 8 14-8M32 32v16" fill="none" stroke="#fff" stroke-width="4" stroke-linejoin="round"/>
-</svg>
-EOF
-cp "$APPDIR/rauh.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/rauh.svg"
-
-if command -v rsvg-convert >/dev/null 2>&1; then
-  rsvg-convert -w 256 -h 256 "$APPDIR/rauh.svg" -o "$APPDIR/rauh.png"
-  cp "$APPDIR/rauh.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/rauh.png"
-  rm -f "$APPDIR/.DirIcon"
-elif command -v magick >/dev/null 2>&1; then
-  magick "$APPDIR/rauh.svg" -resize 256x256 "$APPDIR/rauh.png"
-  cp "$APPDIR/rauh.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/rauh.png"
-  rm -f "$APPDIR/.DirIcon"
-fi
+cp "$ROOT_DIR/crates/ui/assets/rauh-icon.png" "$APPDIR/rauh.png"
+cp "$ROOT_DIR/crates/ui/assets/rauh-icon.png" "$APPDIR/.DirIcon"
+cp "$ROOT_DIR/crates/ui/assets/rauh-icon.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/rauh.png"
+cp "$ROOT_DIR/docs/assets/rauh-logo.png" "$APPDIR/usr/share/icons/hicolor/512x512/apps/rauh.png"
 
 cat > "$APPDIR/usr/share/metainfo/io.github.rauh.Rauh.metainfo.xml" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>

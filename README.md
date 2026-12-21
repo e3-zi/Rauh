@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/rauh-logo.png" alt="Rauh Logo" width="128" />
+</p>
+
 # Rauh
 
 **A fast, secure, pure-Rust unified Linux package manager with a native GTK4 + libadwaita interface.**

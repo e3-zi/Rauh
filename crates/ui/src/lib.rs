@@ -715,6 +715,18 @@ pub struct UiContext {
 }
 
 #[cfg(feature = "gtk")]
+fn load_app_logo_texture() -> Option<gtk4::gdk::Texture> {
+    use gtk4::gdk_pixbuf::prelude::*;
+    let loader = gtk4::gdk_pixbuf::PixbufLoader::new();
+    loader
+        .write(include_bytes!("../assets/rauh-icon.png"))
+        .ok()?;
+    loader.close().ok()?;
+    let pixbuf = loader.pixbuf()?;
+    Some(gtk4::gdk::Texture::for_pixbuf(&pixbuf))
+}
+
+#[cfg(feature = "gtk")]
 fn show_plan_dialog(
     parent: &libadwaita::ApplicationWindow,
     title: &str,
@@ -1115,13 +1127,28 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         let stack = gtk4::Stack::new();
         stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
 
+        let app_logo_tex = load_app_logo_texture();
+
         let header = adw::HeaderBar::new();
+        let header_title_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        header_title_box.set_valign(gtk4::Align::Center);
+        if let Some(tex) = &app_logo_tex {
+            let icon = gtk4::Image::from_paintable(Some(tex));
+            icon.set_pixel_size(22);
+            header_title_box.append(&icon);
+        }
+        let header_lbl = gtk4::Label::new(Some("Rauh"));
+        header_lbl.add_css_class("heading");
+        header_title_box.append(&header_lbl);
+        header.set_title_widget(Some(&header_title_box));
+
         let main_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         main_box.append(&header);
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Rauh")
+            .icon_name("rauh")
             .default_width(1120)
             .default_height(720)
             .content(&main_box)
@@ -1145,10 +1172,18 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         dash_box.set_margin_start(20);
         dash_box.set_margin_end(20);
 
+        let dash_header_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        dash_header_row.set_valign(gtk4::Align::Center);
+        if let Some(tex) = &app_logo_tex {
+            let hero_icon = gtk4::Image::from_paintable(Some(tex));
+            hero_icon.set_pixel_size(48);
+            dash_header_row.append(&hero_icon);
+        }
         let dash_title = gtk4::Label::new(Some("Rauh — Unified Linux Package Manager"));
         dash_title.add_css_class("title-1");
         dash_title.set_halign(gtk4::Align::Start);
-        dash_box.append(&dash_title);
+        dash_header_row.append(&dash_title);
+        dash_box.append(&dash_header_row);
 
         let stats_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let stats_label = gtk4::Label::new(Some("Loading live system counts..."));
