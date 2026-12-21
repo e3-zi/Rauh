@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.4 (2026-12-21)
+
+- Replaced the Dashboard sunburst chart with equal-width drive cards featuring circular **Donut Gauges** and a stacked horizontal breakdown bar (keeping every drive readable regardless of size).
+- Removed the redundant progress-bar lists below both Dashboard charts and added an inline color-dot legend bar directly inside the Treemap card.
+- Replaced the text-only sidebar with a libadwaita `navigation-sidebar` featuring standard symbolic icons next to every section.
+- Prioritized `/` over bind-mounted paths when deduplicating `df` output on the same device.
+- Added a real Dashboard screenshot (`docs/assets/rauh-dashboard.png`).
+
 ## 0.1.3 (2026-12-21)
 
 - Added interactive **Sunburst** radial disk usage chart (`Disk Storage`) with 4 concentric rings (partitions, used/free, package managers, top items) and hover readout.
