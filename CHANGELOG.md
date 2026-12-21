@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3 (2026-12-21)
+
+- Added interactive **Sunburst** radial disk usage chart (`Disk Storage`) with 4 concentric rings (partitions, used/free, package managers, top items) and hover readout.
+- Added interactive **Squarified Treemap** (`Storage by Package Manager`) with per-package tiles, color-coded backend families, inline labels, and hover overlay.
+- Added the official Rauh logo to the app HeaderBar, Dashboard hero header, embedded window/AppImage icons (`256x256` & `512x512`), and `README.md`.
+
 ## 0.1.2 (2026-12-21)
 
 - Added real-time **Disk Storage** monitor on the Dashboard showing mounted partitions (used, free, total, filesystem type, percentage bar).
