@@ -1711,8 +1711,8 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         let db_fac = ctx.database.clone();
         let rt_fac = ctx.runtime.clone();
         let win_weak_fac = window.downgrade();
-        let refresh_holder: Rc<RefCell<Option<Arc<dyn Fn() + Send + Sync>>>> =
-            Rc::new(RefCell::new(None));
+        type RefreshCallback = Arc<dyn Fn() + Send + Sync>;
+        let refresh_holder: Rc<RefCell<Option<RefreshCallback>>> = Rc::new(RefCell::new(None));
         let refresh_holder_fac = refresh_holder.clone();
 
         installed_factory.connect_setup(move |_fac, list_item| {
