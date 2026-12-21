@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5 (2026-12-21)
+
+- Added native **DNF / RPM** backend (`crates/package-dnf`) supporting both `dnf` and `dnf5` (Fedora, Nobara, RHEL, Rocky, AlmaLinux) with RPM size tracking in the Dashboard Treemap.
+- Added native **Zypper / openSUSE** backend (`crates/package-zypper`) with RPM size tracking in the Dashboard Treemap.
+- Added automatic `--appimage-extract-and-run` fallback in `package-appimage` when FUSE2 (`/dev/fuse` / `libfuse.so.2`) is unavailable (e.g. Ubuntu 24.04 without `libfuse2t64`).
+- Updated `README.md` with the Dashboard screenshot side-by-side with the Live Process Window, FUSE2 quick-start note, and new backend filters.
+
 ## 0.1.4 (2026-12-21)
 
 - Replaced the Dashboard sunburst chart with equal-width drive cards featuring circular **Donut Gauges** and a stacked horizontal breakdown bar (keeping every drive readable regardless of size).
