@@ -1,0 +1,11 @@
+[package]
+name = "bauh-package-dnf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bauh-core.workspace = true
+bauh-domain.workspace = true
+bauh-package-manager.workspace = true

@@ -13,6 +13,8 @@ members = [
     "crates/backup",
     "crates/package-arch",
     "crates/package-apt",
+    "crates/package-dnf",
+    "crates/package-zypper",
     "crates/package-flatpak",
     "crates/package-snap",
     "crates/package-appimage",
@@ -57,6 +59,8 @@ bauh-system-integration = { path = "crates/system-integration" }
 bauh-backup = { path = "crates/backup" }
 bauh-package-arch = { path = "crates/package-arch" }
 bauh-package-apt = { path = "crates/package-apt" }
+bauh-package-dnf = { path = "crates/package-dnf" }
+bauh-package-zypper = { path = "crates/package-zypper" }
 bauh-package-flatpak = { path = "crates/package-flatpak" }
 bauh-package-snap = { path = "crates/package-snap" }
 bauh-package-appimage = { path = "crates/package-appimage" }
@@ -92,6 +96,8 @@ bauh-system-integration.workspace = true
 bauh-backup.workspace = true
 bauh-package-arch.workspace = true
 bauh-package-apt.workspace = true
+bauh-package-dnf.workspace = true
+bauh-package-zypper.workspace = true
 bauh-package-flatpak.workspace = true
 bauh-package-snap.workspace = true
 bauh-package-appimage.workspace = true

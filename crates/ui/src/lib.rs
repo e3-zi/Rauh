@@ -185,6 +185,33 @@ fn cap_children(mut items: Vec<StorageChild>, limit: usize) -> Vec<StorageChild>
 }
 
 #[cfg(feature = "gtk")]
+fn parse_rpm_packages(output: &str) -> (u64, usize, Vec<StorageChild>) {
+    let mut total_bytes: u64 = 0;
+    let mut count: usize = 0;
+    let mut children = Vec::new();
+    for line in output.lines() {
+        let Some((name, size_str)) = line.split_once('\t') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        count += 1;
+        if let Ok(bytes) = size_str.trim().parse::<u64>() {
+            total_bytes = total_bytes.saturating_add(bytes);
+            if bytes > 0 {
+                children.push(StorageChild {
+                    name: name.to_string(),
+                    bytes,
+                });
+            }
+        }
+    }
+    (total_bytes, count, cap_children(children, 64))
+}
+
+#[cfg(feature = "gtk")]
 fn parse_dpkg_packages(output: &str) -> (u64, usize, Vec<StorageChild>) {
     let mut total_kib: u64 = 0;
     let mut count: usize = 0;
@@ -525,6 +552,33 @@ fn collect_backend_storage(paths: &AppPaths) -> Vec<BackendStorage> {
         available: flatpak_available || fp_bytes > 0,
         children: cap_children(fp_children, 64),
     });
+
+    // DNF / Zypper (RPM): sum package sizes once using whichever RPM frontend is present
+    let has_rpm = bauh_core::binary_exists("rpm");
+    let has_dnf = bauh_core::binary_exists("dnf5") || bauh_core::binary_exists("dnf");
+    let has_zypper = bauh_core::binary_exists("zypper");
+    if has_rpm && (has_dnf || has_zypper) {
+        let label = if has_dnf {
+            "DNF / RPM"
+        } else {
+            "Zypper / openSUSE"
+        };
+        let (rpm_bytes, rpm_count, rpm_children) = std::process::Command::new("rpm")
+            .args(["-qa", "--qf", "%{NAME}\t%{SIZE}\n"])
+            .env("LC_ALL", "C")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| parse_rpm_packages(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or((0, 0, Vec::new()));
+        items.push(BackendStorage {
+            name: label.to_string(),
+            bytes: rpm_bytes,
+            detail: format!("{rpm_count} packages"),
+            available: true,
+            children: rpm_children,
+        });
+    }
 
     // APT / Debian: sum Installed-Size per package from dpkg-query
     if bauh_core::binary_exists("dpkg-query") {
@@ -1388,6 +1442,8 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             "Arch",
             "AUR",
             "APT / Debian",
+            "DNF / RPM",
+            "Zypper / openSUSE",
             "Flatpak",
             "Snap",
             "AppImage",
@@ -2044,10 +2100,12 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                         1 => Some(bauh_domain::BackendKind::Arch),
                         2 => Some(bauh_domain::BackendKind::Aur),
                         3 => Some(bauh_domain::BackendKind::Apt),
-                        4 => Some(bauh_domain::BackendKind::Flatpak),
-                        5 => Some(bauh_domain::BackendKind::Snap),
-                        6 => Some(bauh_domain::BackendKind::AppImage),
-                        7 => Some(bauh_domain::BackendKind::Web),
+                        4 => Some(bauh_domain::BackendKind::Dnf),
+                        5 => Some(bauh_domain::BackendKind::Zypper),
+                        6 => Some(bauh_domain::BackendKind::Flatpak),
+                        7 => Some(bauh_domain::BackendKind::Snap),
+                        8 => Some(bauh_domain::BackendKind::AppImage),
+                        9 => Some(bauh_domain::BackendKind::Web),
                         _ => None,
                     });
                 let q = query.trim().to_lowercase();

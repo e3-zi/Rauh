@@ -2,14 +2,16 @@ use crate::{format_bytes, BackendStorage, DiskUsage};
 use std::f64::consts::PI;
 
 pub const BACKEND_PALETTE: &[(&str, (f64, f64, f64))] = &[
-    ("APT / Debian", (0.95, 0.34, 0.32)), // coral red
-    ("Arch", (0.18, 0.52, 0.96)),         // vivid blue
-    ("AUR", (0.20, 0.78, 0.88)),          // cyan / teal
-    ("Flatpak", (0.18, 0.78, 0.45)),      // emerald green
-    ("Snap", (0.98, 0.62, 0.14)),         // amber orange
-    ("AppImage", (0.64, 0.34, 0.95)),     // violet purple
-    ("Web Apps", (0.95, 0.28, 0.72)),     // magenta pink
-    ("Arch / AUR", (0.18, 0.52, 0.96)),   // vivid blue
+    ("APT / Debian", (0.95, 0.34, 0.32)),      // coral red
+    ("DNF / RPM", (0.24, 0.44, 0.88)),         // fedora blue
+    ("Zypper / openSUSE", (0.45, 0.78, 0.25)), // opensuse green
+    ("Arch", (0.18, 0.52, 0.96)),              // vivid blue
+    ("AUR", (0.20, 0.78, 0.88)),               // cyan / teal
+    ("Flatpak", (0.18, 0.78, 0.45)),           // emerald green
+    ("Snap", (0.98, 0.62, 0.14)),              // amber orange
+    ("AppImage", (0.64, 0.34, 0.95)),          // violet purple
+    ("Web Apps", (0.95, 0.28, 0.72)),          // magenta pink
+    ("Arch / AUR", (0.18, 0.52, 0.96)),        // vivid blue
 ];
 
 pub fn backend_color(name: &str) -> (f64, f64, f64) {

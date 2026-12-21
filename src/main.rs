@@ -6,10 +6,12 @@ use bauh_downloader::Downloader;
 use bauh_package_appimage::AppImageManager;
 use bauh_package_apt::AptManager;
 use bauh_package_arch::ArchManager;
+use bauh_package_dnf::DnfManager;
 use bauh_package_flatpak::FlatpakManager;
 use bauh_package_manager::ManagerOrchestrator;
 use bauh_package_snap::SnapManager;
 use bauh_package_web::WebAppManager;
+use bauh_package_zypper::ZypperManager;
 use bauh_ui::UiContext;
 use clap::{Parser, Subcommand};
 use std::collections::HashSet;
@@ -88,6 +90,8 @@ fn build_orchestrator(paths: &AppPaths, config: &AppConfig) -> ManagerOrchestrat
     ManagerOrchestrator::new(vec![
         Arc::new(ArchManager::new(config.aur_enabled)),
         Arc::new(AptManager::new()),
+        Arc::new(DnfManager::new()),
+        Arc::new(ZypperManager::new()),
         Arc::new(FlatpakManager::new()),
         Arc::new(SnapManager::new()),
         Arc::new(AppImageManager::new(paths.clone())),

@@ -34,18 +34,19 @@ Rauh lets you discover, inspect, install, update, and remove applications across
 
 ## Screenshots
 
-### Live Process Window
-![Rauh Live Process Window](docs/assets/rauh-live-process.png)
+| Dashboard | Live Process Window |
+| --- | --- |
+| ![Rauh Dashboard](docs/assets/rauh-dashboard.png) | ![Rauh Live Process Window](docs/assets/rauh-live-process.png) |
 
 ---
 
 ## Features
 
-- **Unified Backends**: Arch (`pacman`, `pamac`, `yay`, `paru` — all read from the shared ALPM database), AUR (RPC v5 + `.SRCINFO` parsing), Debian / APT (`dpkg-query` + `aptitude` / `apt-get`), Flatpak (+ Flathub API v1), Snap (`snapd` Unix socket + CLI), AppImage (auto-discovery + `.desktop` integration), and Web Applications.
+- **Unified Backends**: Arch (`pacman`, `pamac`, `yay`, `paru` — all read from the shared ALPM database), AUR (RPC v5 + `.SRCINFO` parsing), Debian / APT (`dpkg-query` + `aptitude` / `apt-get`), Fedora / RHEL (`dnf` / `dnf5` + `rpm`), openSUSE (`zypper` + `rpm`), Flatpak (+ Flathub API v1), Snap (`snapd` Unix socket + CLI), AppImage (auto-discovery + `.desktop` integration + automatic `--appimage-extract-and-run` fallback without FUSE2), and Web Applications.
 - **Responsive Desktop UI (GTK4 + libadwaita)**:
   - **Dashboard** with live installed counts per backend and status icons (`READY` / `MISSING`).
   - **Discover** with parallel cross-backend search and loading spinner.
-  - **Installed** with instant text search and backend dropdown filter (`All`, `Arch`, `AUR`, `APT / Debian`, `Flatpak`, `Snap`, `AppImage`, `Web`).
+  - **Installed** with instant text search and backend dropdown filter (`All`, `Arch`, `AUR`, `APT / Debian`, `DNF / RPM`, `Zypper / openSUSE`, `Flatpak`, `Snap`, `AppImage`, `Web`).
   - **Updates**, **History** (SQLite with success/failure icons), **Repositories**, and **Settings** (live Dark Mode switch, Download Concurrency spinner, AUR toggle — saved atomically).
 - **Safe Confirmation & Live Output**: Every Install, Update, or Remove previews the exact command first, then streams real-time stdout/stderr with exit status and records the result in SQLite.
 - **Scriptable CLI**: `backends`, `installed`, `search`, `updates [--notify]`, `repos`, `history`, `backup-status`, and `download --sha256` (all list commands support `--json`).
@@ -60,6 +61,12 @@ Download `Rauh-x86_64.AppImage` from Releases, then run:
 chmod +x Rauh-x86_64.AppImage
 ./Rauh-x86_64.AppImage
 ```
+
+> **Ubuntu 24.04 / systems without FUSE2**: if `libfuse.so.2` is not installed, run:
+> ```bash
+> ./Rauh-x86_64.AppImage --appimage-extract-and-run
+> ```
+> or install `libfuse2t64` (`sudo apt install libfuse2t64`). Rauh also automatically applies `--appimage-extract-and-run` when launching your installed AppImages on hosts without FUSE2.
 
 CLI usage:
 

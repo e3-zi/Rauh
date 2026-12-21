@@ -222,6 +222,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bauh-package-dnf"
+version = "0.1.4"
+dependencies = [
+ "async-trait",
+ "bauh-core",
+ "bauh-domain",
+ "bauh-package-manager",
+]
+
+[[package]]
 name = "bauh-package-flatpak"
 version = "0.1.4"
 dependencies = [
@@ -270,6 +280,16 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "bauh-package-zypper"
+version = "0.1.4"
+dependencies = [
+ "async-trait",
+ "bauh-core",
+ "bauh-domain",
+ "bauh-package-manager",
 ]
 
 [[package]]
@@ -1576,10 +1596,12 @@ dependencies = [
  "bauh-package-appimage",
  "bauh-package-apt",
  "bauh-package-arch",
+ "bauh-package-dnf",
  "bauh-package-flatpak",
  "bauh-package-manager",
  "bauh-package-snap",
  "bauh-package-web",
+ "bauh-package-zypper",
  "bauh-system-integration",
  "bauh-ui",
  "clap",

@@ -449,7 +449,48 @@ impl PackageManager for AppImageManager {
             .into_iter()
             .find(|e| e.id == id)
             .ok_or_else(|| CoreError::Other(format!("AppImage not found: {id}")))?;
-        tokio::process::Command::new(&entry.binary_path).spawn()?;
+        let args = build_launch_args(fuse2_available());
+        let mut cmd = tokio::process::Command::new(&entry.binary_path);
+        cmd.args(args);
+        cmd.spawn()?;
         Ok(())
+    }
+}
+
+/// Checks whether FUSE2 runtime support (`/dev/fuse` and `libfuse.so.2`) is present on the host.
+pub fn fuse2_available() -> bool {
+    if !std::path::Path::new("/dev/fuse").exists() {
+        return false;
+    }
+    const LIBFUSE2_PATHS: &[&str] = &[
+        "/lib/x86_64-linux-gnu/libfuse.so.2",
+        "/usr/lib/x86_64-linux-gnu/libfuse.so.2",
+        "/usr/lib64/libfuse.so.2",
+        "/usr/lib/libfuse.so.2",
+        "/lib/libfuse.so.2",
+    ];
+    LIBFUSE2_PATHS
+        .iter()
+        .any(|p| std::path::Path::new(p).exists())
+}
+
+/// Returns CLI arguments for launching an AppImage, automatically falling back to
+/// `--appimage-extract-and-run` when FUSE2 is unavailable (e.g. Ubuntu 24.04 without `libfuse2t64`).
+pub fn build_launch_args(has_fuse2: bool) -> Vec<&'static str> {
+    if has_fuse2 {
+        Vec::new()
+    } else {
+        vec!["--appimage-extract-and-run"]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_args_fallback_without_fuse2() {
+        assert!(build_launch_args(true).is_empty());
+        assert_eq!(build_launch_args(false), vec!["--appimage-extract-and-run"]);
     }
 }
