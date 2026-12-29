@@ -2074,6 +2074,12 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             .build();
         update_group.add(&ver_row);
 
+        let latest_row = adw::ActionRow::builder()
+            .title("Latest Version: not checked")
+            .subtitle("Click Check for Updates to query the latest GitHub release.")
+            .build();
+        update_group.add(&latest_row);
+
         let update_spinner = gtk4::Spinner::builder()
             .visible(false)
             .valign(gtk4::Align::Center)
@@ -2086,11 +2092,18 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             .sensitive(false)
             .build();
         install_upd_btn.add_css_class("suggested-action");
+        let update_progress = gtk4::ProgressBar::builder()
+            .visible(false)
+            .show_text(true)
+            .valign(gtk4::Align::Center)
+            .width_request(180)
+            .build();
 
         let action_row = adw::ActionRow::builder()
             .title("Update Status")
             .subtitle("Click Check for Updates to query the latest release.")
             .build();
+        action_row.add_suffix(&update_progress);
         action_row.add_suffix(&update_spinner);
         action_row.add_suffix(&check_btn);
         action_row.add_suffix(&install_upd_btn);
@@ -2102,6 +2115,11 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             UpToDate(String),
             Available { version: String, url: String },
             Error(String),
+            Progress {
+                version: String,
+                downloaded: u64,
+                total: Option<u64>,
+            },
             Downloaded { version: String },
         }
         let (upd_tx, upd_rx) = std::sync::mpsc::channel::<UpdateEvent>();
@@ -2112,14 +2130,22 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             let btn_chk = check_btn.clone();
             let btn_inst = install_upd_btn.clone();
             let row_w = action_row.downgrade();
+            let latest_w = latest_row.downgrade();
+            let progress_clone = update_progress.clone();
             let tx_u = upd_tx.clone();
             check_btn.connect_clicked(move |_| {
                 sp.set_visible(true);
                 sp.start();
                 btn_chk.set_sensitive(false);
                 btn_inst.set_sensitive(false);
+                progress_clone.set_visible(false);
                 if let Some(r) = row_w.upgrade() {
+                    r.set_title("Update Status");
                     r.set_subtitle("Checking for updates...");
+                }
+                if let Some(r) = latest_w.upgrade() {
+                    r.set_title("Latest Version: checking...");
+                    r.set_subtitle("Querying GitHub Releases...");
                 }
                 let tx_req = tx_u.clone();
                 rt_upd.spawn(async move {
@@ -2209,6 +2235,7 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             let btn_chk = check_btn.clone();
             let btn_inst = install_upd_btn.clone();
             let row_w = action_row.downgrade();
+            let progress_clone = update_progress.clone();
             let tx_dl = upd_tx.clone();
             install_upd_btn.connect_clicked(move |_| {
                 let Some((ver, url)) = pending_dl.borrow().clone() else {
@@ -2224,8 +2251,12 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                 sp.start();
                 btn_chk.set_sensitive(false);
                 btn_inst.set_sensitive(false);
+                progress_clone.set_visible(true);
+                progress_clone.set_fraction(0.0);
+                progress_clone.set_text(Some("0%"));
                 if let Some(r) = row_w.upgrade() {
-                    r.set_subtitle(&format!("Downloading Rauh v{ver}..."));
+                    r.set_title(&format!("Downloading Rauh v{ver}"));
+                    r.set_subtitle("Starting download...");
                 }
                 let tx_d = tx_dl.clone();
                 rt_dl.spawn(async move {
@@ -2266,6 +2297,10 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                             return;
                         }
                     };
+                    let total = resp.content_length();
+                    let mut downloaded: u64 = 0;
+                    let mut last_percent: u64 = 0;
+                    let mut last_sent: u64 = 0;
                     let mut stream = resp.bytes_stream();
                     while let Some(chunk) = stream.next().await {
                         match chunk {
@@ -2275,6 +2310,25 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                                     let _ =
                                         tx_d.send(UpdateEvent::Error(format!("Write error: {e}")));
                                     return;
+                                }
+                                downloaded += bytes.len() as u64;
+                                let percent = total
+                                    .filter(|t| *t > 0)
+                                    .map(|t| downloaded.min(t).saturating_mul(100) / t);
+                                let should_send = match percent {
+                                    Some(p) => p != last_percent,
+                                    None => downloaded.saturating_sub(last_sent) >= 262_144,
+                                };
+                                if should_send {
+                                    if let Some(p) = percent {
+                                        last_percent = p;
+                                    }
+                                    last_sent = downloaded;
+                                    let _ = tx_d.send(UpdateEvent::Progress {
+                                        version: ver.clone(),
+                                        downloaded,
+                                        total,
+                                    });
                                 }
                             }
                             Err(e) => {
@@ -2309,31 +2363,87 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             let sp = update_spinner.downgrade();
             let btn_chk = check_btn.downgrade();
             let btn_inst = install_upd_btn.downgrade();
+            let prog_w = update_progress.downgrade();
             let row_w = action_row.downgrade();
+            let latest_w = latest_row.downgrade();
             let pending_c = pending_update.clone();
             let app_restart = app.clone();
             let appimage_restart = appimage_path.clone();
             gtk4::glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
                 while let Ok(ev) = upd_rx.try_recv() {
+                    if let UpdateEvent::Progress {
+                        version,
+                        downloaded,
+                        total,
+                    } = ev
+                    {
+                        let fraction = total
+                            .filter(|t| *t > 0)
+                            .map(|t| downloaded.min(t) as f64 / t as f64);
+                        let percent_text = fraction.map(|f| format!("{:.0}%", f * 100.0));
+                        if let Some(p) = prog_w.upgrade() {
+                            if let Some(f) = fraction {
+                                p.set_fraction(f);
+                            } else {
+                                p.pulse();
+                            }
+                            p.set_text(percent_text.as_deref());
+                        }
+                        if let Some(r) = row_w.upgrade() {
+                            let detail = match total.filter(|t| *t > 0) {
+                                Some(t) => {
+                                    let pct = downloaded.min(t) as f64 * 100.0 / t as f64;
+                                    format!(
+                                        "Downloading Rauh v{version}... {:.0}% ({:.1} / {:.1} MB)",
+                                        pct,
+                                        downloaded as f64 / 1_048_576.0,
+                                        t as f64 / 1_048_576.0
+                                    )
+                                }
+                                None => format!(
+                                    "Downloading Rauh v{version}... {:.1} MB",
+                                    downloaded as f64 / 1_048_576.0
+                                ),
+                            };
+                            r.set_subtitle(&detail);
+                        }
+                        continue;
+                    }
                     if let Some(s) = sp.upgrade() {
                         s.stop();
                         s.set_visible(false);
+                    }
+                    if let Some(p) = prog_w.upgrade() {
+                        p.set_visible(false);
                     }
                     if let Some(b) = btn_chk.upgrade() {
                         b.set_sensitive(true);
                     }
                     match ev {
+                        UpdateEvent::Progress { .. } => {}
                         UpdateEvent::UpToDate(v) => {
                             *pending_c.borrow_mut() = None;
+                            if let Some(r) = latest_w.upgrade() {
+                                r.set_title(&format!("Latest Version: v{v}"));
+                                r.set_subtitle("You have the latest version.");
+                            }
                             if let Some(r) = row_w.upgrade() {
+                                r.set_title("Update Status");
                                 r.set_subtitle(&format!("You are up to date (v{v})."));
                             }
                         }
                         UpdateEvent::Available { version, url } => {
                             *pending_c.borrow_mut() = Some((version.clone(), url));
-                            if let Some(r) = row_w.upgrade() {
+                            if let Some(r) = latest_w.upgrade() {
+                                r.set_title(&format!("Latest Version: v{version}"));
                                 r.set_subtitle(&format!(
-                                    "Update available: v{version} (click Update & Restart)"
+                                    "New version available (installed v{current_ver})"
+                                ));
+                            }
+                            if let Some(r) = row_w.upgrade() {
+                                r.set_title("Update Available");
+                                r.set_subtitle(&format!(
+                                    "Rauh v{current_ver} -> v{version} is ready to download."
                                 ));
                             }
                             if let Some(b) = btn_inst.upgrade() {
@@ -2342,10 +2452,15 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                         }
                         UpdateEvent::Error(msg) => {
                             if let Some(r) = row_w.upgrade() {
+                                r.set_title("Update Status");
                                 r.set_subtitle(&gtk4::glib::markup_escape_text(&msg));
                             }
                         }
                         UpdateEvent::Downloaded { version } => {
+                            if let Some(p) = prog_w.upgrade() {
+                                p.set_fraction(1.0);
+                                p.set_text(Some("100%"));
+                            }
                             if let Some(r) = row_w.upgrade() {
                                 r.set_subtitle(&format!("Updated to v{version} — restarting..."));
                             }
