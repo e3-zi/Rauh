@@ -2209,19 +2209,33 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         let update_progress = gtk4::ProgressBar::builder()
             .visible(false)
             .show_text(true)
-            .valign(gtk4::Align::Center)
-            .width_request(180)
+            .hexpand(true)
             .build();
 
+        // Keep the status row's text at full width; putting the progress bar
+        // and both buttons in its suffix box squeezes the title/subtitle into
+        // a one-character-wide column in narrow windows.
         let action_row = adw::ActionRow::builder()
             .title("Update Status")
             .subtitle("Click Check for Updates to query the latest release.")
             .build();
-        action_row.add_suffix(&update_progress);
-        action_row.add_suffix(&update_spinner);
-        action_row.add_suffix(&check_btn);
-        action_row.add_suffix(&install_upd_btn);
         update_group.add(&action_row);
+
+        let update_controls = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        update_controls.set_margin_top(6);
+        update_controls.set_margin_bottom(6);
+        update_controls.set_margin_start(12);
+        update_controls.set_margin_end(12);
+
+        update_controls.append(&update_progress);
+
+        let update_buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        update_buttons.set_halign(gtk4::Align::End);
+        update_buttons.append(&update_spinner);
+        update_buttons.append(&check_btn);
+        update_buttons.append(&install_upd_btn);
+        update_controls.append(&update_buttons);
+        update_group.add(&update_controls);
 
         let pending_update: Rc<RefCell<Option<(String, String)>>> = Rc::new(RefCell::new(None));
 
