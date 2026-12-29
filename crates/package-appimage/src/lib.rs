@@ -136,8 +136,13 @@ impl AppImageManager {
                 let mut name: Option<String> = None;
                 let mut comment: Option<String> = None;
                 let mut exec_line: Option<String> = None;
+                let mut icon: Option<String> = None;
                 for line in content.lines() {
-                    if let Some(v) = line.strip_prefix("Name=") {
+                    if let Some(v) = line.strip_prefix("Icon=") {
+                        if icon.is_none() && !v.trim().is_empty() {
+                            icon = Some(v.trim().to_string());
+                        }
+                    } else if let Some(v) = line.strip_prefix("Name=") {
                         if name.is_none() && !v.trim().is_empty() {
                             name = Some(v.trim().to_string());
                         }
@@ -172,6 +177,11 @@ impl AppImageManager {
                             }
                             if entry.desktop_path.is_none() {
                                 entry.desktop_path = Some(dpath.clone());
+                            }
+                            if let Some(icon_value) = &icon {
+                                if !icon_value.eq_ignore_ascii_case("application-x-executable") {
+                                    entry.icon_path = Some(PathBuf::from(icon_value));
+                                }
                             }
                         }
                     }

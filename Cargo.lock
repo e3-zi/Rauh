@@ -306,6 +306,7 @@ dependencies = [
  "bauh-core",
  "bauh-database",
  "bauh-domain",
+ "bauh-metadata",
  "bauh-package-manager",
  "chrono",
  "futures-util",

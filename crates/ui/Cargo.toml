@@ -17,6 +17,7 @@ tokio.workspace = true
 bauh-core.workspace = true
 bauh-database.workspace = true
 bauh-domain.workspace = true
+bauh-metadata.workspace = true
 bauh-package-manager.workspace = true
 gtk4 = { workspace = true, optional = true }
 libadwaita = { workspace = true, optional = true }

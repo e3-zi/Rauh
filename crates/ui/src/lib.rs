@@ -730,31 +730,62 @@ struct InstalledItem {
 }
 
 #[cfg(feature = "gtk")]
+fn resolve_icon_value(
+    theme: Option<&gtk4::IconTheme>,
+    raw: &str,
+) -> Option<(Option<String>, Option<String>)> {
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('/') && std::path::Path::new(trimmed).exists() {
+        return Some((None, Some(trimmed.to_string())));
+    }
+    let expanded;
+    let value = if let Some(rest) = trimmed.strip_prefix("~/") {
+        expanded = std::env::var_os("HOME")
+            .map(|h| std::path::PathBuf::from(h).join(rest))
+            .unwrap_or_else(|| std::path::PathBuf::from(trimmed));
+        if expanded.exists() {
+            return Some((None, Some(expanded.display().to_string())));
+        }
+        trimmed
+    } else {
+        trimmed
+    };
+    if theme.is_some_and(|t| t.has_icon(value)) {
+        return Some((Some(value.to_string()), None));
+    }
+    if let Some(path) = bauh_metadata::icon_file_path(value) {
+        return Some((None, Some(path)));
+    }
+    None
+}
+
+#[cfg(feature = "gtk")]
 fn resolve_package_icon(
     theme: Option<&gtk4::IconTheme>,
     p: &bauh_domain::Package,
 ) -> (Option<String>, Option<String>) {
     if let Some(ref icon) = p.icon_path {
-        let trimmed = icon.trim();
-        if !trimmed.is_empty() {
-            if trimmed.starts_with('/') && std::path::Path::new(trimmed).exists() {
-                return (None, Some(trimmed.to_string()));
-            }
-            if theme.is_some_and(|t| t.has_icon(trimmed)) {
-                return (Some(trimmed.to_string()), None);
-            }
+        if let Some(found) = resolve_icon_value(theme, icon) {
+            return found;
         }
     }
-    if let Some(t) = theme {
-        if !p.id.is_empty() && t.has_icon(&p.id) {
-            return (Some(p.id.clone()), None);
+    if let Some(ref icon) = p.icon_url {
+        if let Some(found) = resolve_icon_value(theme, icon) {
+            return found;
         }
-        if !p.name.is_empty() && t.has_icon(&p.name) {
-            return (Some(p.name.clone()), None);
+    }
+    if let Some(icon) = bauh_metadata::resolve_desktop_icon(p) {
+        if let Some(found) = resolve_icon_value(theme, &icon) {
+            return found;
         }
-        let lower_name = p.name.to_lowercase();
-        if !lower_name.is_empty() && lower_name != p.name && t.has_icon(&lower_name) {
-            return (Some(lower_name), None);
+    }
+    let lower_name = p.name.to_lowercase();
+    for candidate in [p.id.as_str(), p.name.as_str(), lower_name.as_str()] {
+        if let Some(found) = resolve_icon_value(theme, candidate) {
+            return found;
         }
     }
     (None, None)
@@ -2583,6 +2614,11 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                         *installed_count.borrow_mut() = pkgs.len();
                         let display_theme =
                             gtk4::gdk::Display::default().map(|d| gtk4::IconTheme::for_display(&d));
+                        if let Some(ref theme) = display_theme {
+                            for dir in bauh_metadata::icon_search_paths() {
+                                theme.add_search_path(&dir);
+                            }
+                        }
                         let store_items: Vec<gtk4::glib::BoxedAnyObject> = pkgs
                             .into_iter()
                             .map(|p| {
