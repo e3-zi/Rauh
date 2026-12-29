@@ -1150,6 +1150,7 @@ fn show_plan_dialog(
                         }
                     } else {
                         let mut proc = tokio::process::Command::new(&cmd[0]);
+                        bauh_core::sanitize_host_command(&mut proc);
                         proc.args(&cmd[1..])
                             .env("LC_ALL", "C")
                             .stdin(std::process::Stdio::null())
@@ -2728,6 +2729,7 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         let win_weak = window.downgrade();
         let installed_status_weak = installed_status_lbl.downgrade();
         let installed_store_poll = installed_store.clone();
+        let installed_scroll_poll = installed_scroll.clone();
         let installed_filter_model_ref = installed_filter_model.clone();
         let installed_filter_state_ref = installed_filter_state.clone();
         let installed_filter_ref = installed_filter.clone();
@@ -2774,9 +2776,11 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             let fs = installed_filter_state_ref.clone();
             let flt = installed_filter_ref.clone();
             let upd = update_installed_status.clone();
+            let adj = installed_scroll.vadjustment();
             installed_search.connect_search_changed(move |entry| {
                 fs.borrow_mut().0 = entry.text().trim().to_lowercase();
                 flt.changed(gtk4::FilterChange::Different);
+                adj.set_value(0.0);
                 upd();
             });
         }
@@ -2784,6 +2788,7 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             let fs = installed_filter_state_ref.clone();
             let flt = installed_filter_ref.clone();
             let upd = update_installed_status.clone();
+            let adj = installed_scroll.vadjustment();
             installed_backend_filter.connect_selected_notify(move |dd| {
                 fs.borrow_mut().1 = match dd.selected() {
                     1 => Some(bauh_domain::BackendKind::Arch),
@@ -2798,6 +2803,7 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                     _ => None,
                 };
                 flt.changed(gtk4::FilterChange::Different);
+                adj.set_value(0.0);
                 upd();
             });
         }
@@ -2874,11 +2880,19 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                                 })
                             })
                             .collect();
+                        let adj = installed_scroll_poll.vadjustment();
+                        let prev_scroll = adj.value();
+                        let first_load = installed_store_poll.n_items() == 0;
                         installed_store_poll.splice(
                             0,
                             installed_store_poll.n_items(),
                             &store_items,
                         );
+                        let restore = if first_load { 0.0 } else { prev_scroll };
+                        let adj_c = adj.clone();
+                        gtk4::glib::idle_add_local_once(move || {
+                            adj_c.set_value(restore);
+                        });
                         if let Some(s) = stats_weak.upgrade() {
                             s.set_text(&format!(
                                 "{} installed packages · {} updates available",
@@ -3132,6 +3146,17 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         }
         if let Some(first_row) = sidebar.row_at_index(0) {
             sidebar.select_row(Some(&first_row));
+        }
+        {
+            let installed_scroll_nav = installed_scroll.clone();
+            stack.connect_visible_child_name_notify(move |st| {
+                if st.visible_child_name().as_deref() != Some("installed") {
+                    return;
+                }
+                let adj = installed_scroll_nav.vadjustment();
+                let adj_c = adj.clone();
+                gtk4::glib::idle_add_local_once(move || adj_c.set_value(0.0));
+            });
         }
 
         let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);

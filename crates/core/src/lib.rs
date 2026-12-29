@@ -233,6 +233,21 @@ impl CommandOutput {
     }
 }
 
+/// Removes AppImage runtime overrides from child processes so host tools
+/// (flatpak, pacman, apt, snap, ...) always load their own system libraries.
+pub fn sanitize_host_command(cmd: &mut Command) {
+    for key in [
+        "LD_LIBRARY_PATH",
+        "LD_PRELOAD",
+        "GDK_PIXBUF_MODULE_FILE",
+        "GDK_PIXBUF_MODULEDIR",
+        "APPDIR",
+        "APPIMAGE",
+    ] {
+        cmd.env_remove(key);
+    }
+}
+
 /// Safe subprocess executor using explicit argument arrays (never `sh -c`).
 pub struct ProcessRunner;
 
@@ -244,6 +259,7 @@ impl ProcessRunner {
         timeout: Option<Duration>,
     ) -> Result<CommandOutput> {
         let mut cmd = Command::new(program);
+        sanitize_host_command(&mut cmd);
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -295,6 +311,7 @@ impl ProcessRunner {
             });
         };
 
+        sanitize_host_command(&mut cmd);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

@@ -249,7 +249,7 @@ impl PackageManager for FlatpakManager {
     }
 
     async fn read_installed(&self) -> Result<Vec<Package>> {
-        let out = ProcessRunner::run(
+        let primary = ProcessRunner::run(
             "flatpak",
             &[
                 "list",
@@ -260,14 +260,41 @@ impl PackageManager for FlatpakManager {
             Some(Duration::from_secs(20)),
         )
         .await?;
-        if !out.success() {
-            return Err(CoreError::CommandFailed {
-                command: "flatpak list".to_string(),
-                code: out.exit_code,
-                stderr: out.stderr,
-            });
+        if primary.success() {
+            let pkgs = parse_flatpak_list(&primary.stdout);
+            if !pkgs.is_empty() {
+                return Ok(pkgs);
+            }
         }
-        Ok(parse_flatpak_list(&out.stdout))
+
+        // Older Flatpak releases may reject the `description` column or the
+        // user/system installation query may emit a non-zero status while still
+        // returning data. Retry with the minimal portable column set.
+        let fallback = ProcessRunner::run(
+            "flatpak",
+            &["list", "--app", "--columns=application,name,version,origin"],
+            &[("LC_ALL", "C")],
+            Some(Duration::from_secs(20)),
+        )
+        .await?;
+        if fallback.success() {
+            let pkgs = parse_flatpak_list(&fallback.stdout);
+            if !pkgs.is_empty() || primary.success() {
+                return Ok(pkgs);
+            }
+        }
+        if primary.success() {
+            return Ok(parse_flatpak_list(&primary.stdout));
+        }
+        Err(CoreError::CommandFailed {
+            command: "flatpak list".to_string(),
+            code: fallback.exit_code.or(primary.exit_code),
+            stderr: if fallback.stderr.trim().is_empty() {
+                primary.stderr
+            } else {
+                fallback.stderr
+            },
+        })
     }
 
     async fn search(&self, query: &str) -> Result<Vec<Package>> {
@@ -470,6 +497,12 @@ mod tests {
         assert_eq!(pkgs.len(), 1);
         assert_eq!(pkgs[0].id, "org.mozilla.firefox");
         assert!(pkgs[0].can_launch);
+
+        let minimal = "org.gnome.Calculator\tCalculator\t48.1\tflathub\n";
+        let minimal_pkgs = parse_flatpak_list(minimal);
+        assert_eq!(minimal_pkgs.len(), 1);
+        assert_eq!(minimal_pkgs[0].id, "org.gnome.Calculator");
+        assert_eq!(minimal_pkgs[0].description, None);
 
         let remotes = "flathub\thttps://dl.flathub.org/repo/\tsystem\n";
         let repos = parse_flatpak_remotes(remotes);
