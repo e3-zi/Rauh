@@ -172,6 +172,7 @@ cat > "$APPDIR/usr/share/metainfo/io.github.rauh.Rauh.metainfo.xml" << 'EOF'
   </description>
   <launchable type="desktop-id">rauh.desktop</launchable>
   <releases>
+    <release version="0.2.3" date="2026-12-29"/>
     <release version="0.2.2" date="2026-12-29"/>
     <release version="0.2.1" date="2026-12-21"/>
     <release version="0.2.0" date="2026-12-21"/>

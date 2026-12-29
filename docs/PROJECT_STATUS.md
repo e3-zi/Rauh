@@ -1,7 +1,7 @@
 # Project Status — `bauh-rs` (Rauh)
 
 - **Last updated**: 2026-12-21
-- **Current version**: `0.2.2`
+- **Current version**: `0.2.3`
 - **Current milestone**: Virtualized `Installed` `gtk4::ListView` with app icons/placeholders, cross-distro AppImage icons, OS-aware `AppRun`, and Krita-style startup splash loader
 - **Source baseline**: `vinifmor/bauh` v0.10.7 (cloned at `../bauh`)
 

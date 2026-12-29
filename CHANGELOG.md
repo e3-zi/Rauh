@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3 (2026-12-29)
+
+- **Updater version & download progress**: Settings now shows the latest GitHub release version after checking and displays a progress bar with percentage + MB downloaded/total while updating the AppImage.
+
 ## 0.2.2 (2026-12-29)
 
 - **Cross-distro icon resolution**: resolves icons from installed `.desktop` entries (`Icon=`) and package ownership databases (`dpkg-query`, `pacman -Ql`, `rpm -qa`) for APT, Arch/AUR, DNF, and Zypper packages, with fallback search across hicolor, pixmaps, Flatpak exports, and Snap icon directories.
