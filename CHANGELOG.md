@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 (2026-12-29)
+
+- **Cross-distro icon resolution**: resolves icons from installed `.desktop` entries (`Icon=`) and package ownership databases (`dpkg-query`, `pacman -Ql`, `rpm -qa`) for APT, Arch/AUR, DNF, and Zypper packages, with fallback search across hicolor, pixmaps, Flatpak exports, and Snap icon directories.
+- **AppImage icon parsing**: reads `Icon=` from AppImage `.desktop` files instead of always using the generic executable icon.
+- Added Flatpak/Snap icon search paths to the GTK icon theme so exported app icons render on all distros.
+
 ## 0.2.1 (2026-12-21)
 
 - **Virtualized `Installed` list (`gtk4::ListView`)**: replaced the `gtk4::ListBox` that destroyed and rebuilt up to 250 `adw::ActionRow` widgets on every keystroke with `gio::ListStore` + `gtk4::CustomFilter` + `gtk4::FilterListModel` + `gtk4::SignalListItemFactory`. Typing in the search bar is now smooth and allocation-free using a pre-lowercased `search_blob`.

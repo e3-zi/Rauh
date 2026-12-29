@@ -14,7 +14,7 @@ Rauh lets you discover, inspect, install, update, and remove applications across
 
 ## Why Rauh? (Rauh vs. its grandfather `bauh`)
 
-| Aspect | `bauh` v0.10.7 (Python / PyQt5) | **Rauh** 0.2.1 (Rust / GTK4 + libadwaita) |
+| Aspect | `bauh` v0.10.7 (Python / PyQt5) | **Rauh** 0.2.2 (Rust / GTK4 + libadwaita) |
 | --- | --- | --- |
 | **Runtime** | Python 3 + PyQt5 + pip stack | Native compiled Rust binary (zero Python) |
 | **Python 3.14 compatibility** | Crashes (`pkgutil.find_loader` removed) | Completely immune — no Python needed |

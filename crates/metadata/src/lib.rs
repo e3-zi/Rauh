@@ -303,8 +303,7 @@ fn parse_desktop_entry(stem: &str, content: &str) -> Option<DesktopEntry> {
 }
 
 fn exec_basename(exec: &str) -> String {
-    let mut tokens = exec.split_whitespace().peekable();
-    while let Some(tok) = tokens.next() {
+    for tok in exec.split_whitespace() {
         if matches!(tok, "env" | "sh" | "bash") || tok.contains('=') {
             continue;
         }
