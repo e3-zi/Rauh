@@ -920,8 +920,8 @@ fn show_plan_dialog(
         title_box.append(&header_subtitle);
         header.set_title_widget(Some(&title_box));
 
-        let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&header);
+        let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        root.append(&header);
 
         let proc_win = adw::Window::builder()
             .transient_for(&parent_clone)
@@ -929,7 +929,7 @@ fn show_plan_dialog(
             .title(&proc_title)
             .default_width(720)
             .default_height(500)
-            .content(&toolbar)
+            .content(&root)
             .build();
 
         let pbox = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
@@ -1056,7 +1056,7 @@ fn show_plan_dialog(
         footer.append(&close_btn);
         pbox.append(&footer);
 
-        toolbar.set_content(Some(&pbox));
+        root.append(&pbox);
         proc_win.present();
 
         enum ProcEvent {
