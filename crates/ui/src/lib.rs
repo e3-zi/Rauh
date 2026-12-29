@@ -823,6 +823,7 @@ fn show_plan_dialog(
     on_success: Arc<dyn Fn() + Send + Sync>,
 ) {
     use gtk4::prelude::*;
+    use libadwaita as adw;
 
     let mut body = format!(
         "Backend: {}\nOperation: {:?}\n\nExact command(s):\n{}",
@@ -878,49 +879,147 @@ fn show_plan_dialog(
         d_run.close();
 
         // Open Live Process Window immediately so the user sees every line in real time.
-        let proc_title = format!(
-            "{:?} — {} ({})",
-            plan.operation,
-            plan.packages.join(", "),
-            plan.backend.display_name()
-        );
-        let proc_win = gtk4::Window::builder()
+        let (op_verb, op_done) = match plan.operation {
+            bauh_domain::OperationKind::Install => ("Installing", "Installed successfully"),
+            bauh_domain::OperationKind::Uninstall => ("Uninstalling", "Uninstalled successfully"),
+            bauh_domain::OperationKind::Purge => ("Purging", "Purged successfully"),
+            bauh_domain::OperationKind::Upgrade => ("Upgrading", "Upgraded successfully"),
+            bauh_domain::OperationKind::Downgrade => ("Downgrading", "Downgraded successfully"),
+            bauh_domain::OperationKind::SyncDatabases => ("Syncing databases", "Databases synced"),
+            bauh_domain::OperationKind::CleanCache => ("Cleaning cache", "Cache cleaned"),
+            bauh_domain::OperationKind::RefreshMirrors => {
+                ("Refreshing mirrors", "Mirrors refreshed")
+            }
+            bauh_domain::OperationKind::Launch => ("Launching", "Launched successfully"),
+            bauh_domain::OperationKind::CustomAction => ("Running action", "Action completed"),
+        };
+        let packages = plan.packages.join(", ");
+        let proc_title = if packages.is_empty() {
+            format!("{op_verb} — Rauh")
+        } else {
+            format!("{op_verb} {packages} — Rauh")
+        };
+
+        let header = adw::HeaderBar::new();
+        let title_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        title_box.set_valign(gtk4::Align::Center);
+        let header_title = gtk4::Label::builder()
+            .label(if packages.is_empty() {
+                op_verb.to_string()
+            } else {
+                format!("{op_verb} {packages}")
+            })
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .max_width_chars(38)
+            .build();
+        header_title.add_css_class("heading");
+        let header_subtitle = gtk4::Label::new(Some(plan.backend.display_name()));
+        header_subtitle.add_css_class("caption");
+        header_subtitle.add_css_class("dim-label");
+        title_box.append(&header_title);
+        title_box.append(&header_subtitle);
+        header.set_title_widget(Some(&title_box));
+
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+
+        let proc_win = adw::Window::builder()
             .transient_for(&parent_clone)
             .modal(true)
             .title(&proc_title)
             .default_width(720)
-            .default_height(460)
+            .default_height(500)
+            .content(&toolbar)
             .build();
 
-        let pbox = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-        pbox.set_margin_top(14);
-        pbox.set_margin_bottom(14);
-        pbox.set_margin_start(14);
-        pbox.set_margin_end(14);
+        let pbox = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        pbox.set_margin_top(16);
+        pbox.set_margin_bottom(16);
+        pbox.set_margin_start(16);
+        pbox.set_margin_end(16);
 
-        let status_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        // Status card
+        let status_card_outer = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        status_card_outer.add_css_class("card");
+        let status_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        status_row.set_margin_top(12);
+        status_row.set_margin_bottom(12);
+        status_row.set_margin_start(14);
+        status_row.set_margin_end(14);
         let spinner = gtk4::Spinner::builder().spinning(true).build();
-        let status_icon = gtk4::Image::builder().pixel_size(18).visible(false).build();
+        let status_icon = gtk4::Image::builder().pixel_size(22).visible(false).build();
+        let status_text = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        status_text.set_hexpand(true);
         let status_lbl = gtk4::Label::builder()
             .label("Running command...")
             .halign(gtk4::Align::Start)
             .hexpand(true)
             .build();
+        status_lbl.add_css_class("heading");
+        let status_detail = gtk4::Label::builder()
+            .label("Please wait while the operation completes.")
+            .halign(gtk4::Align::Start)
+            .wrap(true)
+            .build();
+        status_detail.add_css_class("caption");
+        status_detail.add_css_class("dim-label");
+        status_text.append(&status_lbl);
+        status_text.append(&status_detail);
         status_row.append(&spinner);
         status_row.append(&status_icon);
-        status_row.append(&status_lbl);
-        pbox.append(&status_row);
+        status_row.append(&status_text);
+        status_card_outer.append(&status_row);
+        pbox.append(&status_card_outer);
 
+        // Command card
+        let cmd_section = gtk4::Label::new(Some("COMMAND"));
+        cmd_section.add_css_class("caption");
+        cmd_section.add_css_class("dim-label");
+        cmd_section.set_halign(gtk4::Align::Start);
+        pbox.append(&cmd_section);
+
+        let cmd_card = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        cmd_card.add_css_class("card");
+        let cmd_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        cmd_row.set_margin_top(10);
+        cmd_row.set_margin_bottom(10);
+        cmd_row.set_margin_start(12);
+        cmd_row.set_margin_end(8);
+        let cmd_text = plan.formatted_commands();
         let cmd_lbl = gtk4::Label::builder()
-            .label(format!("$ {}", plan.formatted_commands()))
+            .label(format!("$ {cmd_text}"))
             .halign(gtk4::Align::Start)
+            .hexpand(true)
             .wrap(true)
             .selectable(true)
             .can_focus(false)
             .build();
         cmd_lbl.add_css_class("dim-label");
         cmd_lbl.add_css_class("monospace");
-        pbox.append(&cmd_lbl);
+        let copy_btn = gtk4::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text("Copy command")
+            .valign(gtk4::Align::Center)
+            .build();
+        copy_btn.add_css_class("flat");
+        let cmd_text_c = cmd_text.clone();
+        let copy_btn_c = copy_btn.clone();
+        copy_btn.connect_clicked(move |_| {
+            copy_btn_c.clipboard().set_text(&cmd_text_c);
+            copy_btn_c.set_icon_name("object-select-symbolic");
+            copy_btn_c.set_tooltip_text(Some("Copied"));
+        });
+        cmd_row.append(&cmd_lbl);
+        cmd_row.append(&copy_btn);
+        cmd_card.append(&cmd_row);
+        pbox.append(&cmd_card);
+
+        // Output card
+        let out_section = gtk4::Label::new(Some("OUTPUT"));
+        out_section.add_css_class("caption");
+        out_section.add_css_class("dim-label");
+        out_section.set_halign(gtk4::Align::Start);
+        pbox.append(&out_section);
 
         let text_view = gtk4::TextView::builder()
             .editable(false)
@@ -928,10 +1027,11 @@ fn show_plan_dialog(
             .monospace(true)
             .wrap_mode(gtk4::WrapMode::WordChar)
             .build();
-        text_view.set_top_margin(8);
-        text_view.set_bottom_margin(8);
-        text_view.set_left_margin(10);
-        text_view.set_right_margin(10);
+        text_view.add_css_class("view");
+        text_view.set_top_margin(12);
+        text_view.set_bottom_margin(12);
+        text_view.set_left_margin(14);
+        text_view.set_right_margin(14);
         let buffer = text_view.buffer();
 
         let scroll = gtk4::ScrolledWindow::builder()
@@ -939,20 +1039,24 @@ fn show_plan_dialog(
             .hexpand(true)
             .child(&text_view)
             .build();
+        scroll.add_css_class("card");
+        scroll.set_overflow(gtk4::Overflow::Hidden);
         pbox.append(&scroll);
 
+        // Footer
         let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         footer.set_halign(gtk4::Align::End);
         let close_btn = gtk4::Button::builder()
             .label("Close")
             .sensitive(false)
             .build();
+        close_btn.add_css_class("pill");
         let proc_win_c = proc_win.clone();
         close_btn.connect_clicked(move |_| proc_win_c.close());
         footer.append(&close_btn);
         pbox.append(&footer);
 
-        proc_win.set_child(Some(&pbox));
+        toolbar.set_content(Some(&pbox));
         proc_win.present();
 
         enum ProcEvent {
@@ -1012,7 +1116,6 @@ fn show_plan_dialog(
                         continue;
                     }
                     let tx_line = tx.clone();
-                    let _ = tx.send(ProcEvent::Line(format!("> {}", cmd.join(" "))));
 
                     if plan_run.requires_root {
                         let args = cmd[1..].to_vec();
@@ -1130,13 +1233,21 @@ fn show_plan_dialog(
         let spinner_c = spinner.clone();
         let status_icon_c = status_icon.clone();
         let status_lbl_c = status_lbl.clone();
+        let status_detail_c = status_detail.clone();
         let close_btn_c = close_btn.clone();
         let on_success_c = on_success.clone();
+        let mut last_blank = true;
         gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
             let mut finished = false;
             while let Ok(ev) = rx.try_recv() {
                 match ev {
                     ProcEvent::Line(line) => {
+                        let line = line.trim_end_matches('\r');
+                        let blank = line.trim().is_empty();
+                        if blank && last_blank {
+                            continue;
+                        }
+                        last_blank = blank;
                         let mut end = buffer_c.end_iter();
                         buffer_c.insert(&mut end, &format!("{line}\n"));
                         let mut end_mark = buffer_c.end_iter();
@@ -1155,8 +1266,9 @@ fn show_plan_dialog(
                             status_icon_c.set_icon_name(Some("emblem-ok-symbolic"));
                             status_icon_c.add_css_class("success");
                             status_lbl_c.add_css_class("success");
-                            status_lbl_c.set_text(&format!(
-                                "Completed successfully (exit code {}) — package list refreshed.",
+                            status_lbl_c.set_text(op_done);
+                            status_detail_c.set_text(&format!(
+                                "Package list refreshed • exit code {}",
                                 exit_code.unwrap_or(0)
                             ));
                             on_success_c();
@@ -1164,7 +1276,8 @@ fn show_plan_dialog(
                             status_icon_c.set_icon_name(Some("dialog-error-symbolic"));
                             status_icon_c.add_css_class("error");
                             status_lbl_c.add_css_class("error");
-                            status_lbl_c.set_text(&format!("Failed — {summary}"));
+                            status_lbl_c.set_text("Operation failed");
+                            status_detail_c.set_text(&summary);
                             let mut end = buffer_c.end_iter();
                             buffer_c.insert(&mut end, &format!("\n[FAILED] {summary}\n"));
                         }
