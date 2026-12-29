@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.5 (2026-12-29)
+
+- **Updater status layout**: moved the progress bar and action buttons out of the status `ActionRow` suffix box so status text stays full-width and no longer wraps one character per line in narrow windows.
+- **Context-aware installed filter**: the backend filter dropdown now lists only backends that actually have installed packages (e.g. no DNF on Ubuntu) and preserves the active selection across refreshes.
+
 ## 0.2.4 (2026-12-29)
 
 - **Flatpak detection on Manjaro/AppImage**: retries `flatpak list` with the minimal portable column set when the `description` column is rejected, and strips AppImage `LD_LIBRARY_PATH`/loader overrides from host child processes so `flatpak` and other system tools use host libraries.

@@ -114,14 +114,14 @@ checksum = "9d297deb1925b89f2ccc13d7635fa0714f12c87adce1c75356b39ca9b7178567"
 
 [[package]]
 name = "bauh-backup"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "bauh-core",
 ]
 
 [[package]]
 name = "bauh-cache"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "bauh-core",
  "serde",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "bauh-core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "bauh-domain",
  "dirs",
@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "bauh-database"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "bauh-core",
  "bauh-domain",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "bauh-domain"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "chrono",
  "serde",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "bauh-downloader"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "bauh-core",
  "futures-util",
@@ -172,21 +172,21 @@ dependencies = [
 
 [[package]]
 name = "bauh-metadata"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "bauh-domain",
 ]
 
 [[package]]
 name = "bauh-notifications"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "bauh-core",
 ]
 
 [[package]]
 name = "bauh-package-appimage"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-trait",
  "bauh-core",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "bauh-package-apt"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-trait",
  "bauh-core",
@@ -210,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "bauh-package-arch"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-trait",
  "bauh-core",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "bauh-package-dnf"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-trait",
  "bauh-core",
@@ -233,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "bauh-package-flatpak"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-trait",
  "bauh-core",
@@ -246,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "bauh-package-manager"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-trait",
  "bauh-core",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "bauh-package-snap"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-trait",
  "bauh-core",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "bauh-package-web"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-trait",
  "bauh-core",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "bauh-package-zypper"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "async-trait",
  "bauh-core",
@@ -294,14 +294,14 @@ dependencies = [
 
 [[package]]
 name = "bauh-system-integration"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "bauh-core",
 ]
 
 [[package]]
 name = "bauh-ui"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "bauh-core",
  "bauh-database",
@@ -1584,7 +1584,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rauh"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "bauh-backup",
