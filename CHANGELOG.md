@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.4 (2026-12-29)
+
+- **Flatpak detection on Manjaro/AppImage**: retries `flatpak list` with the minimal portable column set when the `description` column is rejected, and strips AppImage `LD_LIBRARY_PATH`/loader overrides from host child processes so `flatpak` and other system tools use host libraries.
+- **Installed list scroll**: keeps the list at the top on initial load/filter/tab changes and preserves scroll position across refreshes.
+
 ## 0.2.3 (2026-12-29)
 
 - **Updater version & download progress**: Settings now shows the latest GitHub release version after checking and displays a progress bar with percentage + MB downloaded/total while updating the AppImage.
