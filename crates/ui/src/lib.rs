@@ -1801,20 +1801,16 @@ pub fn run_gui(ctx: UiContext) -> i32 {
             .hexpand(true)
             .placeholder_text("Filter installed packages by name or description...")
             .build();
-        let installed_filter_items = [
-            "All",
-            "Arch",
-            "AUR",
-            "APT / Debian",
-            "DNF / RPM",
-            "Zypper / openSUSE",
-            "Flatpak",
-            "Snap",
-            "AppImage",
-            "Web",
-        ];
-        let installed_backend_filter = gtk4::DropDown::from_strings(&installed_filter_items);
-        installed_backend_filter.set_selected(0);
+        // The backend filter starts with a single "All" entry and is rebuilt
+        // from the backends actually present in the installed package list,
+        // so unrelated backends (e.g. DNF on Ubuntu) never appear.
+        let installed_filter_kinds: Rc<RefCell<Vec<Option<bauh_domain::BackendKind>>>> =
+            Rc::new(RefCell::new(vec![None]));
+        let installed_filter_labels = gtk4::StringList::new(&["All"]);
+        let installed_backend_filter = gtk4::DropDown::builder()
+            .model(&installed_filter_labels)
+            .selected(0)
+            .build();
         installed_filter_row.append(&installed_search);
         installed_filter_row.append(&installed_backend_filter);
 
@@ -2747,6 +2743,8 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         let installed_filter_model_ref = installed_filter_model.clone();
         let installed_filter_state_ref = installed_filter_state.clone();
         let installed_filter_ref = installed_filter.clone();
+        let installed_filter_kinds_poll = installed_filter_kinds.clone();
+        let installed_backend_filter_poll = installed_backend_filter.clone();
         let updates_weak = updates_list.downgrade();
         let search_weak = search_results.downgrade();
         let spinner_weak = search_spinner.downgrade();
@@ -2801,21 +2799,12 @@ pub fn run_gui(ctx: UiContext) -> i32 {
         {
             let fs = installed_filter_state_ref.clone();
             let flt = installed_filter_ref.clone();
+            let kinds = installed_filter_kinds.clone();
             let upd = update_installed_status.clone();
             let adj = installed_scroll.vadjustment();
             installed_backend_filter.connect_selected_notify(move |dd| {
-                fs.borrow_mut().1 = match dd.selected() {
-                    1 => Some(bauh_domain::BackendKind::Arch),
-                    2 => Some(bauh_domain::BackendKind::Aur),
-                    3 => Some(bauh_domain::BackendKind::Apt),
-                    4 => Some(bauh_domain::BackendKind::Dnf),
-                    5 => Some(bauh_domain::BackendKind::Zypper),
-                    6 => Some(bauh_domain::BackendKind::Flatpak),
-                    7 => Some(bauh_domain::BackendKind::Snap),
-                    8 => Some(bauh_domain::BackendKind::AppImage),
-                    9 => Some(bauh_domain::BackendKind::Web),
-                    _ => None,
-                };
+                let idx = dd.selected() as usize;
+                fs.borrow_mut().1 = kinds.borrow().get(idx).copied().flatten();
                 flt.changed(gtk4::FilterChange::Different);
                 adj.set_value(0.0);
                 upd();
@@ -2857,6 +2846,52 @@ pub fn run_gui(ctx: UiContext) -> i32 {
                                 };
                                 lbl.set_text(&text);
                             }
+                        }
+
+                        // Rebuild the backend filter from the backends that
+                        // actually returned installed packages.
+                        let available: Vec<Option<bauh_domain::BackendKind>> =
+                            std::iter::once(None)
+                                .chain(
+                                    bauh_domain::BackendKind::all()
+                                        .iter()
+                                        .copied()
+                                        .filter(|k| counts.get(k).copied().unwrap_or(0) > 0)
+                                        .map(Some),
+                                )
+                                .collect();
+                        let current_kind = installed_filter_state_ref.borrow().1;
+                        let new_sel = current_kind
+                            .and_then(|k| available.iter().position(|b| *b == Some(k)))
+                            .unwrap_or(0);
+                        let labels = {
+                            let mut kinds = installed_filter_kinds_poll.borrow_mut();
+                            if *kinds == available {
+                                None
+                            } else {
+                                *kinds = available;
+                                Some(
+                                    kinds
+                                        .iter()
+                                        .map(|k| {
+                                            k.map(bauh_domain::BackendKind::display_name)
+                                                .unwrap_or("All")
+                                        })
+                                        .collect::<Vec<&'static str>>(),
+                                )
+                            }
+                        };
+                        if let Some(labels) = labels {
+                            let selected_kind = installed_filter_kinds_poll
+                                .borrow()
+                                .get(new_sel)
+                                .copied()
+                                .flatten();
+                            let model = gtk4::StringList::new(&labels);
+                            installed_backend_filter_poll.set_model(Some(&model));
+                            installed_backend_filter_poll.set_selected(new_sel as u32);
+                            installed_filter_state_ref.borrow_mut().1 = selected_kind;
+                            installed_filter_ref.changed(gtk4::FilterChange::Different);
                         }
 
                         *installed_count.borrow_mut() = pkgs.len();
